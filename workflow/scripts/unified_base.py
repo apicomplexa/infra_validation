@@ -319,7 +319,9 @@ def _dept(name) -> bool:
 
 
 def _flags(name):
-    s = fold(str(name))
+    """«детская» and the specialty of the institution itself, read before the comma: the
+    department after it («…, отделение медицинской реабилитации») is not the institution."""
+    s = _core(name)
     return "детск" in s, frozenset(SPECIALTY.findall(s))
 
 
@@ -355,7 +357,15 @@ def same_site_pairs(g: pd.DataFrame, medicine: bool) -> list[tuple[int, int]]:
             if d[j] <= SAME_POINT_M and cores[i] and cores[i] == cores[j]:
                 pairs.append((i, j))
                 continue
-            if not medicine or number_agreement(names[i], names[j]) is False:
+            agree = number_agreement(names[i], names[j]) if medicine else None
+            if not medicine or agree is False:
+                continue
+            # Same kind of institution and the same number: «Больница № 7» / «ГКБ № 7»;
+            # two institutions in one building: «Городская больница № 12» / «Первая больница
+            # им. Е.Е. Волосевич, поликлиническое отделение», 11 m (the old name and the new).
+            if inst[i] and inst[j] and _flags(names[i])[0] == _flags(names[j])[0] and (
+                    agree or d[j] <= SAME_POINT_M):
+                pairs.append((i, j))
                 continue
             if inst[i] and inst[j] and _flags(names[i]) == _flags(names[j]) and (
                     similar(cores[i], cores[j]) >= 80 or contains_words(cores[i], cores[j])

@@ -95,7 +95,18 @@ OUT_SAME = "часть того же учреждения или дубль (с�
 OUT_SPORT_KIND = "спорт: вид не подтверждён описанием"
 OUT_PLANNED = "ещё не построен (планируемый, строящийся)"
 OUT_KIND_DESCR = "вид «нет» по описанию 2ГИС (словарь описаний)"
+OUT_VENDING = "общепит: торговый автомат или кофейня самообслуживания, места для еды нет"
 DUP_RADIUS_M = 30.0
+# Catering is a place to sit and eat.  A coffee or snack machine is not, and it moves
+# from week to week (control sample of 2026-11-29: of three such «кофейни» in the base
+# one was not on site, one was a machine in a hospital hall, one a machine the checker
+# would not count).  A.V. Zobolev's pipeline already labels most of them «автомат»;
+# the self-service «кофейни» are the same machines under a 2GIS description.
+VENDING = re.compile(r"автомат|кофейн\w* самообслуживан")
+# A small or automatic filling station has no shop and sells no cigarettes (control
+# sample: two of two stations among the tobacco points had none).  The kind cannot be
+# told from the sources, so a person looks.
+FUEL = re.compile(r"\bазс\b|\bагзс\b|заправ|лукойл|роснефть|татнефть|газпромнефть|архнефть|teboil|neste")
 # What a person should look at, first reason that applies (sheet «На ручную проверку»).
 CHECK_CLOSED = "не в базе: в Яндексе пометка «Больше не работает», закрыт ли объект"
 CHECK_NEAR = "не в базе: один источник, в Яндексе в 60 м карточка с другим названием"
@@ -107,6 +118,7 @@ CHECK_NAME_KIND = ("в базе, но название похоже на дру�
                    "к какому виду относится")
 CHECK_DESCR = ("в базе, но описание 2ГИС говорит о другом виде («служба доставки», «фирменный магазин»), "
                "подходит ли объект")
+CHECK_FUEL = "в базе: АЗС, есть ли магазин, где продают табак (у маленьких и автоматических АЗС его нет)"
 NEAR_CHECK_M = 60.0
 # 2GIS writes a card as «Вывеска, описание» («Яндекс Заправки, станция зарядки
 # электромобилей»): the description is 2GIS's own word for what the place is.  The
@@ -170,7 +182,8 @@ VARIABLES = [
     ("Подтверждено", "«Подтверждено (объект)»: не меньше двух независимых источников по объединённым "
                      "свидетельствам записей объекта"),
     ("Вид?", "относится ли объект к своему виду по описаниям источников (записи объекта вместе): "
-             "да, нет, противоречие (источники расходятся), нет данных (описаний нет); нерешённый вид "
+             "да, нет, противоречие (источники расходятся), нет данных (описаний нет), автомат (общепит: "
+             "кофейный или торговый автомат, кофейня самообслуживания); нерешённый вид "
              "решает словарь описаний 2ГИС (см. «Описание 2ГИС»)"),
     ("Описание 2ГИС", "описание из названия 2ГИС («Вывеска, описание») и вид по словарю описаний: "
                       "«нет: станция зарядки электромобилей»; словарь решает только вид «нет данных» или "
@@ -184,10 +197,12 @@ VARIABLES = [
                             f"«{RULE_OUTDOOR}» (объект есть в OSM); для медицины, продуктовых и образования "
                             f"«{RULE_GIS}» (карточка 2ГИС, описание которой подтверждает вид); пусто: не включён"),
     ("Почему не в базе", f"первая из причин: «{OUT_PLANNED}», «{OUT_SOURCES}», «{OUT_REGISTER}», "
-                         f"«{OUT_OUTDOOR_NAME}», «{OUT_KIND_DESCR}», «{OUT_KIND}», «{OUT_SPORT_KIND}», "
+                         f"«{OUT_OUTDOOR_NAME}», «{OUT_VENDING}», «{OUT_KIND_DESCR}», «{OUT_KIND}», "
+                         f"«{OUT_SPORT_KIND}», "
                          f"«{OUT_CLOSED}», «{OUT_REPEAT}», «{OUT_SAME}»; пусто: объект в базе"),
     ("Что проверить вручную", f"первая из причин: «{CHECK_CLOSED}», «{CHECK_REGISTER}», «{CHECK_SPORT_KIND}», "
-                              f"«{CHECK_NEAR}», «{CHECK_NAME_KIND}», «{CHECK_DESCR}», «{CHECK_CONFLICT}», "
+                              f"«{CHECK_NEAR}», «{CHECK_NAME_KIND}», «{CHECK_FUEL}», «{CHECK_DESCR}», "
+                              f"«{CHECK_CONFLICT}», "
                               f"«{CHECK_OUTDOOR}»; пусто: не нужно"),
     ("Входит в", "ID объекта, в который вошёл этот: корпус или отделение того же учреждения на той же площадке "
                  "(медицина) или запись с тем же названием в той же точке; пусто: самостоятельный объект"),
@@ -298,6 +313,10 @@ def one_delivery(path: Path, delivery: str, category: str, descriptors: Descript
         descr_disagrees = bool(said_by_2gis) and row["Вид?"] in ("да", "нет") and said_by_2gis != row["Вид?"]
         if said_by_2gis and undecided:
             row["Вид?"] = said_by_2gis
+        vending = category == "catering" and (row["Вид?"] == "автомат"
+                                              or bool(VENDING.search(str(named["name"]).lower())))
+        if vending:
+            row["Вид?"] = "автомат"
         ya = set(d.get("Яндекс (наша): статус", pd.Series(dtype=str)).dropna().astype(str))
         # Our query read this sign closed and no other Yandex card counts for the
         # object (the contractor's hit on that same card is withdrawn upstream;
@@ -329,6 +348,7 @@ def one_delivery(path: Path, delivery: str, category: str, descriptors: Descript
         why = (OUT_PLANNED if PLANNED.search(str(named["name"]).lower())
                else OUT_REGISTER if not rule and reg_only and row["Подтверждено"] == 1
                else OUT_OUTDOOR_NAME if not rule and outdoor else OUT_SOURCES if not rule
+               else OUT_VENDING if vending
                else OUT_KIND_DESCR if kind_by_descr
                else OUT_KIND if row["Вид?"] == "нет" else OUT_SPORT_KIND if sport_unsaid
                else OUT_CLOSED if closed else "")
@@ -343,6 +363,7 @@ def one_delivery(path: Path, delivery: str, category: str, descriptors: Descript
             else CHECK_SPORT_KIND if why == OUT_SPORT_KIND
             else CHECK_NEAR if why == OUT_SOURCES and any(m <= NEAR_CHECK_M for m in near_m)
             else CHECK_NAME_KIND if row["В базу"] and name_other_kind(named["name"], category)
+            else CHECK_FUEL if row["В базу"] and category == "tobacco" and FUEL.search(str(named["name"]).lower())
             else CHECK_DESCR if row["В базу"] and descr_disagrees
             else CHECK_CONFLICT if row["В базу"] and row["Вид?"] == "противоречие"
             else CHECK_OUTDOOR if row["В базу"] and rule == RULE_OUTDOOR and row["Источников"] == 1
@@ -697,6 +718,7 @@ def main(argv=None) -> int:
                        "Часть того же учреждения или дубль": int((t["Почему не в базе"] == OUT_SAME).sum()),
                        "Спорт: вид не подтверждён": int((t["Почему не в базе"] == OUT_SPORT_KIND).sum()),
                        "Вид «нет» по описанию 2ГИС": int((t["Почему не в базе"] == OUT_KIND_DESCR).sum()),
+                       "Общепит: автомат": int((t["Почему не в базе"] == OUT_VENDING).sum()),
                        "Ещё не построен": int((t["Почему не в базе"] == OUT_PLANNED).sum()),
                        "В базе по 2ГИС с видом «да»": int((t["Основание включения"] == RULE_GIS).sum()),
                        "В базу": int(t["В базу"].sum())})

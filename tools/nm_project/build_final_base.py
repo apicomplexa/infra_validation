@@ -47,9 +47,11 @@ VARS = [
     ("Место", "Номер места: у строк разных видов с одной вывеской в одной точке (до 20 м) он общий, например "
               "продуктовый магазин, где продают алкоголь и табак; только для объектов базы"),
     ("Город", "Городской округ: Архангельск, Северодвинск, Новодвинск (все точки базы внутри границ округа по OSM)"),
-    ("Район", "Район по выгрузке партнёра (поле district первой записи объекта)"),
+    ("Район", "Территориальный округ Архангельска по точке объекта (границы округов OSM); в Северодвинске и "
+              "Новодвинске территориальных округов нет, поле пустое"),
     ("Адрес", "Итоговый адрес: из выгрузки, если в нём есть номер дома, иначе по точке из открытых данных OSM "
-              "о зданиях; для скверов и площадок «рядом с домом: …» (ориентир, не адрес)"),
+              "о зданиях; для скверов и площадок «рядом с домом: …» (ориентир); для остановок и предприятий без "
+              "дома рядом ближайшая улица «…, без номера дома»; пусто у 30 объектов вдали от домов и улиц"),
     ("Адрес_выгрузки", "Адрес, как он записан в выгрузке партнёра (бывает без номера дома или с названием местности)"),
     ("Адрес_источник", "Откуда итоговый адрес: выгрузка; OSM: здание (точка внутри здания); та же точка, другая "
                        "запись (запись базы с адресом не дальше 10 м); OSM: ближайший дом (не дальше 30 м); "
@@ -69,8 +71,9 @@ VARS = [
     ("OSM", "1: объект найден в OpenStreetMap (запись выгрузки); 0: нет"),
     ("GIS", "1: объект найден в справочнике 2ГИС (запись выгрузки); 0: нет"),
     ("yandex", "1: наш запрос к Яндекс Картам по названию рядом с точкой нашёл действующую карточку того же объекта "
-               "(а не отметка партнёра по адресу и рубрике); 0: не нашёл или не запрашивался"),
-    ("overture", "1: найдено место в наборе Overture Maps (выпуск 2026-10-21.0) с тем же названием рядом; 0: нет"
+               "(а не отметка партнёра по адресу и рубрике); 0: не нашёл; пусто: не запрашивался (остановка без "
+               "названия)"),
+    ("overture", "1: найдено место в наборе Overture Maps (выпуск 2026-10-21.0) с тем же названием рядом; 0: нет."
                  + EMPTY),
     ("fsq", "1: найдено место в наборе Foursquare OS Places (выпуск 15.10.2026), обновлённое не раньше 01.01.2022 и "
             "не закрытое; 0: нет." + EMPTY + " Проверялся для общепита, алкоголя и табака"),
@@ -104,10 +107,41 @@ VARS = [
 ]
 EXTRA = ROOT / "data/osm_industry_stops/261129_промышленность_остановки_итог.csv"
 ORDER = [v for v, _ in VARS]
+# What goes into the delivered file: the minimal set the project lead asked for (22.11.2026: «с минимально
+# необходимым количеством переменных»). The working columns (raw export address, how and how far the address
+# was found, all contractor types, other record names, evidence of the kind, parts and links) stay in the
+# pipeline's own workbook.
+FINAL = ["producer", "ID", "Место", "Город", "Район", "Видобъекта", "Тип_основной", "Название", "Адрес", "Широта",
+         "Долгота", "OSM", "GIS", "yandex", "overture", "fsq", "egais", "roszdrav", "Источников", "Вбазу",
+         "Основаниевключения", "Почемуневбазе", "Датавыгрузки", "Яндексдатапроверки"]
 
 
 def stata_name(col: str) -> str:
     return re.sub(r"[\s:?«»,()]", "", col)
+
+
+OKRUGS = ROOT / "data/osm_addresses/arkhangelsk_okrugs_osm_260820.geojson"
+
+
+def okrug(b: pd.DataFrame) -> list[str]:
+    """Territorial okrug of Arkhangelsk by point (nine OSM polygons, 20.08.2026); empty elsewhere.
+
+    The contractor's «district» is comparable only in Arkhangelsk: in Severodvinsk it holds housing
+    estates, in Novodvinsk values from different sources; the two towns have no okrugs."""
+    import json
+
+    from av_addresses_types import inside
+    polys = []
+    for f in json.loads(OKRUGS.read_text(encoding="utf-8"))["features"]:
+        name = re.sub(r"^Округ\s+|\s+округ$", "", f["properties"]["name"])
+        rings = f["geometry"]["coordinates"] if f["geometry"]["type"] == "Polygon" else \
+            [r for poly in f["geometry"]["coordinates"] for r in poly]
+        polys.append((name, np.array([[lat, lon] for lon, lat in rings[0]])))
+    out = []
+    for city, la, lo in zip(b["Город"], b["Широта"].astype(float), b["Долгота"].astype(float), strict=True):
+        hit = next((n for n, g in polys if city == "Архангельск" and inside(la, lo, g)), "")
+        out.append(hit)
+    return out
 
 
 def delivery_dates() -> dict[str, str]:
@@ -144,7 +178,6 @@ def main(argv=None) -> int:
     ap.add_argument("--stem", default=STEM)
     a = ap.parse_args(argv)
     b = pd.read_excel(SRC, sheet_name="База")
-    stages = pd.read_excel(SRC, sheet_name="Этапы")
     b = b.rename(columns=stata_name)
     b.insert(0, "producer", np.where(b["Видобъекта"].isin(AZ), "az", "nm"))
     raw = b["Адрес"].fillna("").astype(str)
@@ -170,7 +203,30 @@ def main(argv=None) -> int:
         x = x.drop(columns=[c for c in ("Источник проверки",) if c in x])
         x["Место"] = np.where(x["Вбазу"].eq(1), x["ID"], "")
         b = pd.concat([b, x], ignore_index=True)
-    b = b[[c for c in ORDER if c in b.columns]]
+    # the contractor's classes say «possible» sale; in the final base the sale is confirmed (licence, chain,
+    # name, check), so the type is named for what it is
+    b["Тип_основной"] = b["Тип_основной"].replace(
+        {"Возможная продажа алкоголя в магазинах": "Продажа алкоголя в магазинах",
+         "Возможная подача алкоголя в общепите": "Продажа алкоголя в общепите",
+         "Возможная продажа табачной продукции": "Продажа табака в магазинах"})
+    b["Район"] = okrug(b)
+    # no house near the point (a park, a halt between stations, the middle of a works): the landmark from
+    # scripts/cleaning/fill_landmarks.py (nearest street, distance to the nearest house, or the place)
+    marks = ROOT / "data/osm_addresses/261129_ориентиры_итог.csv"
+    if marks.exists():
+        lm = pd.read_csv(marks, sep=";", encoding="utf-8-sig").set_index("ID")["Ориентир"].dropna()
+        empty = b["Адрес"].fillna("").astype(str).str.strip().eq("") & b["ID"].isin(lm.index)
+        b.loc[empty, "Адрес"] = b.loc[empty, "ID"].map(lm)
+    b["Адрес"] = b["Адрес"].fillna("").astype(str).str.replace(r"(^|: )Квартал, (\S+)$", r"\1квартал \2", regex=True)
+    # a final file reads as one: «№» in names, one date format, no reference to a column the file lacks
+    b["Название"] = b["Название"].astype(str).str.replace(r"\bNo\s*(?=\d)", "№ ", regex=True)
+    b["Почемуневбазе"] = b["Почемуневбазе"].fillna("").astype(str).str.replace(" (см. «Входит в»)", "", regex=False)
+    ya = pd.to_datetime(b["Яндексдатапроверки"], errors="coerce", format="%Y-%m-%d")
+    b["Яндексдатапроверки"] = ya.dt.strftime("%d.%m.%Y").fillna(b["Яндексдатапроверки"].fillna("").astype(str))
+    # how each address was got, for the report numbers (scripts/cleaning/report_numbers.py); not in the final file
+    side = ROOT / "data/cleaned/261129 сверки итоговой базы/261129_адрес_источник.csv"
+    b[["ID", "Видобъекта", "Вбазу", "Адрес_источник", "Записей"]].to_csv(side, sep=";", index=False, encoding="utf-8-sig")
+    b = b[[c for c in FINAL if c in b.columns]]
     for c in b.columns:
         if b[c].dtype == object:
             b[c] = b[c].fillna("").astype(str)
@@ -186,17 +242,17 @@ def main(argv=None) -> int:
     dta.to_stata(out / f"{a.stem}.dta", version=118, write_index=False, convert_strl=long,
                  variable_labels={k: v[:80] for k, v in desc.items() if k in dta},
                  value_labels={"producer": {1: "az", 2: "nm"}},
-                 data_label="Final base, 7 kinds, Arkhangelsk, Severodvinsk, Novodvinsk (2026-11-29)")
+                 data_label="Final base, 9 kinds, Arkhangelsk, Severodvinsk, Novodvinsk (2026-11-29)")
     inb = b["Вбазу"].eq(1)  # again: industry and stops were appended after the first mask
     base = b[inb]
-    summary = pd.crosstab(base["Видобъекта"], base["Город"], margins=True, margins_name="Всего")
+    summary = pd.crosstab(base["Видобъекта"], base["Город"], margins=True, margins_name="Всего")[
+        ["Архангельск", "Северодвинск", "Новодвинск", "Всего"]]
     n_places = base["Место"].nunique()
     variables = pd.DataFrame([(v, d) for v, d in VARS if v in b.columns], columns=["Переменная", "Что значит"])
     with pd.ExcelWriter(out / f"{a.stem}.xlsx", engine="openpyxl") as xw:
-        base.to_excel(xw, sheet_name="База", index=False)
+        base.drop(columns=["Вбазу", "Почемуневбазе"]).to_excel(xw, sheet_name="База", index=False)
         b.to_excel(xw, sheet_name="Все объекты", index=False)
         summary.to_excel(xw, sheet_name="Сводка")
-        stages.to_excel(xw, sheet_name="Этапы", index=False)
         variables.to_excel(xw, sheet_name="Переменные", index=False)
     # one workbook per kind, from the same final table: the base, every object of the kind, the variables
     books = out / "По видам"
@@ -204,13 +260,14 @@ def main(argv=None) -> int:
     stamp = a.stem.split("_")[0]
     for kind, g in b.groupby("Видобъекта", sort=True):
         g = g.sort_values(["Город", "Адрес"])
+        # a source never checked for this kind is an empty column here: leave it out of the kind's book
+        g = g[[c for c in g.columns if c not in SOURCES or g[c].notna().any()]]
         with pd.ExcelWriter(books / f"{stamp} {kind}.xlsx", engine="openpyxl") as xw:
-            g[g["Вбазу"].eq(1)].to_excel(xw, sheet_name="База", index=False)
+            g[g["Вбазу"].eq(1)].drop(columns=["Вбазу", "Почемуневбазе"]).to_excel(xw, sheet_name="База", index=False)
             g.to_excel(xw, sheet_name="Все объекты", index=False)
-            variables.to_excel(xw, sheet_name="Переменные", index=False)
+            variables[variables["Переменная"].isin(g.columns)].to_excel(xw, sheet_name="Переменные", index=False)
     print(f"{len(b)} объектов, в базе {len(base)}, мест {n_places}")
     print(summary.to_string())
-    print(pd.crosstab(base["Видобъекта"], base["Адрес_источник"]).to_string())
     print("пустой адрес в базе:", int(base["Адрес"].eq("").sum()))
     print(f"wrote {out / a.stem}.dta / .xlsx")
     return 0

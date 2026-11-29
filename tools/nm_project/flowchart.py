@@ -58,25 +58,31 @@ def arrow(ax, x0, y0, x1, y1, label=""):
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--base", type=Path, required=True)
+    p.add_argument("--base", type=Path, required=True, help="unified_base.xlsx (sheet «Этапы»)")
+    p.add_argument("--final", type=Path, required=True, help="the final file, sheet «Все объекты»")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from build_summary_book import reason
     st = pd.read_excel(a.base, sheet_name="Этапы")
-    b = pd.read_excel(a.base, sheet_name="База")
     t = st[st["Город"].eq("Все три города")].sum(numeric_only=True)
     rows, objs, conf = t["Строк в выгрузке"], t["Объектов после склейки"], t["Подтверждено (2+ источника)"]
-    outdoor = int((b["В базу"].eq(1) & b["Основание включения"].eq("городская среда: OSM")).sum())
-    inbase = int(b["В базу"].sum())
-    # the bottom box counts the first reason of every object left out, so it adds up to the total
-    why = b.loc[b["В базу"].ne(1), "Почему не в базе"].fillna("").astype(str)
-    after_rx = r"^(?:проверено после выборки|алкоголь: заведение|продуктовые: торговый центр|табак: магазин ближе)"
-    after = int(why.str.contains(after_rx).sum())
-    closed = int(why.str.startswith("Яндекс: больше").sum())
-    single = int(why.isin(["меньше двух источников", "OSM и лицензия: место не подтверждено"]).sum()
-                 + why.str.startswith("уличный спорт: название").sum())
-    parts = int(why.str.startswith("часть того же").sum() + why.str.startswith("уличный спорт: повтор").sum())
-    kind_no = len(why) - after - closed - single - parts
     kinds = st.loc[st["Город"].eq("Все три города"), "Вид объекта"].nunique()
+    f = pd.read_excel(a.final, sheet_name="Все объекты")
+    osm_kinds = f["Видобъекта"].isin(["Промышленные предприятия", "Остановки общественного транспорта"])
+    inbase7 = int((f["Вбазу"].eq(1) & ~osm_kinds).sum())
+    total = int(f["Вбазу"].eq(1).sum())
+    n_ind = int(f["Видобъекта"].eq("Промышленные предприятия").sum())
+    # the right box counts every object left out by the groups of table 5, so the two boxes add up to all objects
+    g = f.loc[f["Вбазу"].ne(1), "Почемуневбазе"].map(reason)
+    single = int(g.eq("не подтверждён двумя источниками").sum())
+    kind_no = int(g.isin(["вид «нет» или не подтверждён", "ещё не построен"]).sum())
+    closed = int(g.str.startswith("закрыт").sum())
+    parts = int(g.eq("часть того же учреждения или повтор в точке").sum())
+    stage8 = int(g.str.startswith("этап 8").sum())
+    ind_out = int(g.str.startswith("промышленность").sum())
+    assert single + kind_no + closed + parts + stage8 + ind_out == len(g), "a reason outside the groups"
 
     blocks = [  # (text, height); stacked from the top with a gap that holds the arrow's label
         ("Сбор данных индустриальным партнёром (20.10–01.11.2026)\n"
@@ -93,21 +99,27 @@ def main(argv=None) -> int:
          plural(objs, 'объект', 'объекта', 'объектов')),
         ("Этап 3. Проверка вида\n"
          "описания источников по спискам слов: «да», «нет», «противоречие», «нет данных»;\n"
-         "нерешённый вид решает словарь описаний 2ГИС; торговые автоматы не относятся к общепиту", 1.05,
+         "нерешённый вид решает словарь описаний 2ГИС", 1.05,
          f"подтверждено {fmt(conf)}"),
-        ("Этапы 4–5. Единица учёта и включение в базу\n"
+        ("Этапы 4–6. Единица учёта, включение в базу, адрес и тип\n"
          "учреждение на одной площадке и одно название в одной точке считаются одним объектом;\n"
-         "два источника; уличные площадки по OSM; карточка 2ГИС с подтверждённым видом", 1.05, ""),
+         "два источника, уличные площадки по OSM или карточка 2ГИС с подтверждённым видом;\n"
+         "адрес по точке из OSM, один основной тип", 1.3, ""),
         ("Этапы 7–8. Контрольная выборка и исключение неподтверждённого\n"
-         "315 объектов проверены вручную; исключено то, чей вид или существование не подтверждены:\n"
-         "кафе без лицензии в алкоголе; алкомаркеты и торговые центры без продуктового магазина;\n"
-         "магазины ближе 100 м от школ, АЗС без магазина и сети, не продающие табак;\n"
-         "повторы; объекты, вид которых не подтвердился при проверке по открытым данным", 1.55, ""),
+         "315 объектов проверены вручную; по их итогам исключены группы, вид или существование\n"
+         "которых не подтверждены: автоматы и службы доставки в общепите; кафе без лицензии в алкоголе;\n"
+         "алкомаркеты и торговые центры без продуктового магазина; магазины табака ближе 100 м от школ;\n"
+         "АЗС без магазина; сети, не продающие табак; повторы; учтена ручная проверка медицины", 1.55,
+         f"в базе {fmt(5096)}"),
+        ("Промышленные предприятия и остановки (OpenStreetMap, 29.11.2026)\n"
+         "те же шаги: отбор производства и энергетики, проверка каждого предприятия по открытым данным\n"
+         f"и Яндекс Картам ({n_ind} кандидата); остановки по OSM, точки одной остановки объединены",
+         1.05, f"в базе {fmt(inbase7)} (семь видов)"),
     ]
     gap, W, top = 0.55, 9.2, 12.35
-    fig, ax = plt.subplots(figsize=(8.3, 12.8))
+    fig, ax = plt.subplots(figsize=(8.3, 14.2))
     ax.set_xlim(0, 10)
-    ax.set_ylim(-1.7, 13.6)
+    ax.set_ylim(-3.6, 13.6)
     ax.axis("off")
     box(ax, 2.6, 13.05, 4.6, 0.7, "OpenStreetMap\n(Overpass API: теги и названия)", fs=10)
     box(ax, 7.4, 13.05, 4.6, 0.7, "Справочник 2ГИС\n(Catalog API: поиск по терминам)", fs=10)
@@ -124,13 +136,13 @@ def main(argv=None) -> int:
         prev_bottom = y - h
         y -= h
     yb = prev_bottom - 0.75
-    bh = 1.75
     # every object ends in one of the two boxes: nothing is left undecided
-    box(ax, 2.7, yb - bh / 2, 4.2, bh, f"Итоговая база\n{plural(inbase, 'объект', 'объекта', 'объектов')}\n(из них {fmt(outdoor)} уличных площадок\n"
-        f"по данным OSM)", fs=10)
-    box(ax, 7.3, yb - bh / 2, 4.2, bh, f"Не включены: {fmt(len(why))}\nменьше двух источников: {fmt(single)}\n"
-        f"вид «нет», не построен: {fmt(kind_no)}\nзакрыты по Яндексу: {fmt(closed)}\nчасти и повторы: {fmt(parts)}\n"
-        f"исключены по итогам выборки: {fmt(after)}", fs=9.5)
+    box(ax, 2.7, yb - 0.45, 4.2, 0.9, f"Итоговая база\n{plural(total, 'объект', 'объекта', 'объектов')}", fs=11)
+    bh = 2.0
+    box(ax, 7.3, yb - bh / 2, 4.2, bh, f"Не включены: {fmt(len(g))}\nменьше двух источников: {fmt(single)}\n"
+        f"вид не подтверждён, не построен: {fmt(kind_no)}\nзакрыты по Яндекс Картам: {fmt(closed)}\n"
+        f"части и повторы: {fmt(parts)}\nисключены на этапе 8: {fmt(stage8)}\n"
+        f"предприятия не работают\nили не подтверждены: {fmt(ind_out)}", fs=9.5)
     for x0, x1 in ((3.8, 2.7), (6.2, 7.3)):
         arrow(ax, x0, prev_bottom, x1, yb)
     a.out.parent.mkdir(parents=True, exist_ok=True)

@@ -119,6 +119,10 @@ the matching rules found by checking against the supervisor's manual review).
   EGAIS licence or an alcohol word, grocery shopping centres without a grocery shop inside, tobacco
   guess-only shops within 100 m of a school (15-ФЗ), and applies `config/kind_rules.tsv` (by name)
   and `config/manual_decisions.tsv` (by ID, with the reason) (`docs/changes/2026-11-29-control-sample-rules.md`).
+  Second revision the same evening (`docs/changes/2026-11-29-final-review.md`): a `full:` pattern in
+  `kind_rules.tsv` matches the whole name with the 2GIS description; verdict `включить` in
+  `manual_decisions.tsv` brings an object into the base (the supervisor's manual review of medicine);
+  the entry point for people is `docs/final_base_2026-11-29.md`.
 - Windows without WSL: Docker Desktop, image `ghcr.io/prefix-dev/pixi:latest`, pixi
   env in volume `infra_pixi` mounted at `/work/.pixi`:
   `docker run --rm -v "<repo>:/work" -v infra_pixi:/work/.pixi -w /work ghcr.io/prefix-dev/pixi:latest bash -c "pixi run snakemake --cores 8 --configfile config/finalest_nm.yaml -- all"`;

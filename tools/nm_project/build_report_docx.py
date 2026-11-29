@@ -119,6 +119,17 @@ def col_widths(rows: list[list[str]], size: float) -> list[float] | None:
     return widths
 
 
+def narrow_widths(rows: list[list[str]]) -> list[float] | None:
+    """A wide table of numbers (a reason by nine kinds): at 9 pt every number column gets the
+    width of its longest word, the first column, which holds the text, takes the rest."""
+    cm_per_char, margin = 0.021 * 9, 0.38
+    ncol = len(rows[0])
+    rest = [max((len(w) for r in rows for w in re.split(r"[\s/]+", r[j].replace("**", "")) if w), default=1)
+            * cm_per_char + margin for j in range(1, ncol)]
+    first = TEXT_WIDTH_CM - sum(rest)
+    return [first] + rest if first >= 3.0 else None
+
+
 def repeat_header(row) -> None:
     """The header row repeats on every page a table runs over (GOST 7.32)."""
     el = OxmlElement("w:tblHeader")
@@ -134,6 +145,8 @@ def table(doc, lines: list[str]) -> None:
         widths = col_widths(rows, size)
         if widths:
             break
+    if widths is None:
+        widths, size = narrow_widths(rows), 9
     t = doc.add_table(rows=len(rows), cols=len(rows[0]))
     t.alignment = WD_TABLE_ALIGNMENT.CENTER
     t.autofit = False

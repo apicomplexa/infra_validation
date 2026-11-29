@@ -30,6 +30,26 @@ OUT = D / "261129_промышленность_остановки_итог.csv"
 DATE = "29.11.2026"  # Overpass extract
 
 
+BRANCH = [  # activity found by the check -> one branch per enterprise
+    (r"тепл|электроэнерг", "Энергетика (ТЭЦ, ТЭС)"),
+    (r"целлюлоз|бумаг|картон", "Целлюлозно-бумажное производство"),
+    (r"лесопил|пиломатериал|древесин|пеллет|деревообр", "Деревообработка"),
+    (r"судо|верф", "Судостроение и судоремонт"),
+    (r"хлеб|молоч|водк|настое|настоек|пищев|рыб|мяс", "Пищевая промышленность"),
+    (r"асфальт|бетон|кирпич|строительн", "Строительные материалы"),
+    (r"котл|металл|спецоборуд|машиностр|лить", "Машиностроение и металлообработка"),
+]
+STOP_TYPE = {"остановка автобуса": "Автобусные остановки",
+             "железнодорожная станция или платформа": "Железнодорожные станции и платформы",
+             "речная пристань": "Речные пристани"}
+
+
+def branch(activity: str) -> str:
+    import re
+    a = str(activity).lower()
+    return next((b for rx, b in BRANCH if re.search(rx, a)), "")
+
+
 def addresses(raw: pd.Series, lat, lon, idx):
     addr, how = fill_addresses(raw.fillna("").astype(str), np.asarray(lat, float), np.asarray(lon, float), idx)
     out_addr, out_how, out_m = [], [], []
@@ -50,12 +70,24 @@ def main() -> int:
         "producer": "nm", "ID": "osm_stops:" + st["osm"], "Город": st["Город"], "Район": "",
         "Адрес": a, "Адрес_выгрузки": st["addr"], "Адрес_источник": h, "Адрес_расстояние_м": m,
         "Широта": st["Широта"].astype(float), "Долгота": st["Долгота"].astype(float),
-        "Видобъекта": "Остановки общественного транспорта", "Тип_основной": st["Тип"], "Тип_как": "по тегам OSM",
+        "Видобъекта": "Остановки общественного транспорта", "Тип_основной": st["Тип"].where(st["railway"].ne("platform"), "железнодорожная станция или платформа").map(STOP_TYPE), "Тип_как": "по тегам OSM",
         "Типы": st["Тип"], "Название": st["name"].where(st["name"].ne(""), "остановка без названия"),
         "Другиеназвания": "", "OSM": 1.0, "Источников": 1, "Подтверждено": 0, "Вид": "да",
         "Вбазу": 1, "Основаниевключения": "городская среда: OSM", "Почемуневбазе": "",
         "Записей": st["Записей OSM"].astype(int), "Датавыгрузки": DATE, "Яндексдатапроверки": "",
         "Правка OSM": st["Правка OSM"]})
+    # an unnamed point drawn at a named stop (the outline of a halt's platform, a second node of a pier) is
+    # that stop: within 50 m of any named stop, or 100 m of a named pier for an unnamed pier
+    la, lo = stops["Широта"].to_numpy(), stops["Долгота"].to_numpy()
+    named = stops["Название"].ne("остановка без названия").to_numpy()
+    pier = stops["Тип_основной"].eq("Речные пристани").to_numpy()
+    for i in np.flatnonzero(~named):
+        d = np.hypot((la - la[i]) * 111320, (lo - lo[i]) * 111320 * np.cos(np.radians(la[i])))
+        near = named & ((d <= 50) | (pier & pier[i] & (d <= 100)))
+        if near.any():
+            j = int(np.flatnonzero(near)[d[near].argmin()])
+            stops.loc[stops.index[i], ["Вбазу", "Основаниевключения", "Почемуневбазе"]] = [
+                0, "", f"повтор: точка без названия у остановки «{stops['Название'].iat[j]}» (контур платформы или второй узел)"]
     ind = pd.read_csv(D / "261129_промышленность_кандидаты.csv", sep=";", encoding="utf-8-sig").fillna("")
     ind.insert(0, "№", range(1, len(ind) + 1))
     v = pd.read_csv(VERDICTS, sep=";", encoding="utf-8").fillna("")
@@ -69,7 +101,7 @@ def main() -> int:
         "producer": "nm", "ID": "osm_industry:" + ind["osm"].str.split("; ").str[0], "Город": ind["Город"], "Район": "",
         "Адрес": a, "Адрес_выгрузки": "", "Адрес_источник": h, "Адрес_расстояние_м": m,
         "Широта": ind["Широта"].astype(float), "Долгота": ind["Долгота"].astype(float),
-        "Видобъекта": "Промышленные предприятия", "Тип_основной": ind["Деятельность"], "Тип_как": "по проверке",
+        "Видобъекта": "Промышленные предприятия", "Тип_основной": ind["Деятельность"].map(branch), "Деятельность": ind["Деятельность"], "Тип_как": "по проверке",
         "Типы": ind["Теги"], "Название": ind["Название"],
         "Другиеназвания": ind["Название сейчас"].where(ind["Название сейчас"].ne(ind["Название"]), ""),
         "OSM": 1.0, "overture": ind["Overture"].astype(float), "Источников": 1 + ind["Overture"].astype(int) + ok,

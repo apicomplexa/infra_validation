@@ -120,6 +120,7 @@ FUEL = re.compile(r"\bазс\b|\bагзс\b|заправ|лукойл|росне
 #    category's definition: «торговые центры с продуктовым магазином»).
 OUT_ALC_GUESS = "алкоголь: заведение общепита без лицензии ЕГАИС, продажа алкоголя не подтверждена"
 OUT_RULE = "проверено после выборки"
+OUT_RULE_IN = "ручная проверка руководителя проекта"
 OUT_TC = "продуктовые: торговый центр, продуктового магазина в нём в базе нет"
 ALC_GUESS = "Возможная подача алкоголя в общепите"
 ALC_STRONG = {"Подача алкоголя в барах и пабах", "Специализированная продажа алкоголя"}
@@ -388,6 +389,7 @@ def one_delivery(path: Path, delivery: str, category: str, descriptors: Descript
         why = (OUT_PLANNED if PLANNED.search(str(named["name"]).lower())
                else OUT_REGISTER if not rule and reg_only and row["Подтверждено"] == 1
                else OUT_OUTDOOR_NAME if not rule and outdoor else OUT_SOURCES if not rule
+               else OUT_CLOSED if closed and vending
                else OUT_VENDING if vending
                else OUT_KIND_DESCR if kind_by_descr
                else OUT_KIND if row["Вид?"] == "нет" else OUT_SPORT_KIND if sport_unsaid
@@ -580,7 +582,8 @@ def after_sample_checks(base: pd.DataFrame, rules: Path | None = KIND_RULES,
     # 2. decisions by name pattern and by ID
     if rules is not None and rules.exists():
         for r in pd.read_csv(rules, sep="\t", dtype=str).fillna("").itertuples():
-            hit = base["В базу"].eq(1) & cat.eq(r.category) & core.str.contains(r.pattern, regex=True)
+            field, pattern = (name, r.pattern[5:]) if r.pattern.startswith("full:") else (core, r.pattern)
+            hit = base["В базу"].eq(1) & cat.eq(r.category) & field.str.contains(pattern, regex=True)
             if r.verdict == "нет":
                 base.loc[hit, cols] = [0, "", f"{OUT_RULE}: {r.reason}", ""]
     if manual is not None and manual.exists():
@@ -590,6 +593,9 @@ def after_sample_checks(base: pd.DataFrame, rules: Path | None = KIND_RULES,
                 base.loc[hit, cols] = [0, "", f"{OUT_RULE}: {r.reason}", ""]
             elif r.verdict == "да":
                 base.loc[hit, "Что проверить вручную"] = ""
+            elif r.verdict == "включить":
+                add = base["ID"].eq(r.ID) & base["В базу"].ne(1)
+                base.loc[add, cols] = [1, OUT_RULE_IN, "", ""]
     # 3. a shopping centre without a grocery shop of the base at its building
     gro = base["В базу"].eq(1) & cat.eq("grocery")
     tc = gro & name.str.contains(TC_NAME)

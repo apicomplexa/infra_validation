@@ -108,7 +108,12 @@ the matching rules found by checking against the supervisor's manual review).
   site is one row («Входит в»), OSM + Roszdrav alone does not place an object
   (`docs/changes/2026-11-25-nm-same-site.md`); `--books DIR --stamp YYMMDD` writes one workbook per
   category (sheets База, Все объекты, На ручную проверку sorted by address, Этапы,
-  Возможные дубли, Переменные). Works for any category.
+  Возможные дубли, Переменные). Works for any category. Since 2026-11-29 (A. Zobolev's
+  consent) it builds all seven categories at once (`--run`/`--deliveries` repeated, output
+  `results/unified_all/`), applies the 2GIS description dictionary
+  `config/descriptor_dictionary.tsv` (decides only an undecided kind; keep proper names out of
+  it, use `re:` patterns) and links one place across categories («Тот же объект в других видах»)
+  (`docs/changes/2026-11-29-unified-seven-kinds.md`). His pipeline's verdicts are never recomputed.
 - Windows without WSL: Docker Desktop, image `ghcr.io/prefix-dev/pixi:latest`, pixi
   env in volume `infra_pixi` mounted at `/work/.pixi`:
   `docker run --rm -v "<repo>:/work" -v infra_pixi:/work/.pixi -w /work ghcr.io/prefix-dev/pixi:latest bash -c "pixi run snakemake --cores 8 --configfile config/finalest_nm.yaml -- all"`;

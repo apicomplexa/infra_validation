@@ -94,6 +94,7 @@ OUT_REGISTER = "OSM и лицензия: место не подтвержден�
 OUT_SAME = "часть того же учреждения или дубль (см. «Входит в»)"
 OUT_SPORT_KIND = "спорт: вид не подтверждён описанием"
 OUT_PLANNED = "ещё не построен (планируемый, строящийся)"
+OUT_KIND_DESCR = "вид «нет» по описанию 2ГИС (словарь описаний)"
 DUP_RADIUS_M = 30.0
 # What a person should look at, first reason that applies (sheet «На ручную проверку»).
 CHECK_CLOSED = "не в базе: в Яндексе пометка «Больше не работает», закрыт ли объект"
@@ -102,7 +103,29 @@ CHECK_CONFLICT = "в базе, но источники расходятся, о�
 CHECK_OUTDOOR = "в базе только по OSM (уличный спорт): есть ли площадка на месте"
 CHECK_REGISTER = "не в базе: только OSM и лицензия, стоит ли организация в этой точке (могла переехать)"
 CHECK_SPORT_KIND = "не в базе: спорт, описание не подтверждает вид, спортивный ли это объект"
+CHECK_NAME_KIND = ("в базе, но название похоже на другой вид (больница, полиция, администрация), "
+                   "к какому виду относится")
+CHECK_DESCR = ("в базе, но описание 2ГИС говорит о другом виде («служба доставки», «фирменный магазин»), "
+               "подходит ли объект")
 NEAR_CHECK_M = 60.0
+# 2GIS writes a card as «Вывеска, описание» («Яндекс Заправки, станция зарядки
+# электромобилей»): the description is 2GIS's own word for what the place is.  The
+# dictionary (config/descriptor_dictionary.tsv) labels the descriptions of the objects
+# whose kind the pipeline left undecided, per category, by hand (29.11.2026; A.V.
+# Kudryavtsev found the charging stations among the tobacco points, 26.11.2026).  It
+# decides only an undecided kind («нет данных», «противоречие»); where it disagrees with
+# a decided one, the object goes to the manual sheet instead.
+DESCRIPTORS = Path(__file__).resolve().parents[2] / "config" / "descriptor_dictionary.tsv"
+NOT_DESCR = re.compile(r"^\d|^корп|^стр|^этаж")  # «Аптека, 2 этаж», «…, корпус 3»: a place in the building
+# A name of another kind (A.V.: the grocery «Архангельская клиническая офтальмологическая
+# больница», 26.11.2026), read on the name before the comma: «Воскресная школа, Храм
+# Всех Святых» is a school.
+NAME_MED = re.compile(r"больниц|поликлиник|диспансер|госпитал|\bгкб\b|роддом|родильн|станци\w* скорой|"
+                      r"медико-санитарн|\bцрб\b|перинатальн")
+NAME_OTHER = re.compile(r"отдел\w* полиции|\bмвд\b|\bумвд\b|прокуратур|\bсуд\b|\bхрам\b|церк(?:овь|ви)|\bсобор\b|"
+                        r"часовн|администраци|\bмфц\b|налогов|пенсионн\w* фонд|военкомат|воинск\w* част|"
+                        r"транспортн\w* компани|логистич|автосервис|шиномонтаж|автомойк|нотари|адвокат|"
+                        r"юридическ|агентств\w* недвижимост|страхов|\bбанк\b|ломбард|микрозайм|риэлт|охранн")
 YANDEX_REGION = {"Архангельск": "20/arkhangelsk", "Северодвинск": "10849/severodvinsk", "Новодвинск": "20/arkhangelsk"}
 
 HOUSE = re.compile(r",\s*\d")  # «улица, дом»: the export's address with a house number
@@ -147,7 +170,11 @@ VARIABLES = [
     ("Подтверждено", "«Подтверждено (объект)»: не меньше двух независимых источников по объединённым "
                      "свидетельствам записей объекта"),
     ("Вид?", "относится ли объект к своему виду по описаниям источников (записи объекта вместе): "
-             "да, нет, противоречие (источники расходятся), нет данных (описаний нет)"),
+             "да, нет, противоречие (источники расходятся), нет данных (описаний нет); нерешённый вид "
+             "решает словарь описаний 2ГИС (см. «Описание 2ГИС»)"),
+    ("Описание 2ГИС", "описание из названия 2ГИС («Вывеска, описание») и вид по словарю описаний: "
+                      "«нет: станция зарядки электромобилей»; словарь решает только вид «нет данных» или "
+                      "«противоречие»; пусто: описания нет в словаре"),
     ("Яндекс: больше не работает", "1: наш запрос нашёл эту вывеску в Яндекс Картах с пометкой "
                                    "«Больше не работает» (работающей карточки с тем же названием в 60 м нет) "
                                    "и другая карточка Яндекса за объект не засчитана; 0: нет или не запрашивался"),
@@ -157,12 +184,16 @@ VARIABLES = [
                             f"«{RULE_OUTDOOR}» (объект есть в OSM); для медицины, продуктовых и образования "
                             f"«{RULE_GIS}» (карточка 2ГИС, описание которой подтверждает вид); пусто: не включён"),
     ("Почему не в базе", f"первая из причин: «{OUT_PLANNED}», «{OUT_SOURCES}», «{OUT_REGISTER}», "
-                         f"«{OUT_OUTDOOR_NAME}», «{OUT_KIND}», «{OUT_SPORT_KIND}», «{OUT_CLOSED}», «{OUT_REPEAT}», "
-                         f"«{OUT_SAME}»; пусто: объект в базе"),
+                         f"«{OUT_OUTDOOR_NAME}», «{OUT_KIND_DESCR}», «{OUT_KIND}», «{OUT_SPORT_KIND}», "
+                         f"«{OUT_CLOSED}», «{OUT_REPEAT}», «{OUT_SAME}»; пусто: объект в базе"),
     ("Что проверить вручную", f"первая из причин: «{CHECK_CLOSED}», «{CHECK_REGISTER}», «{CHECK_SPORT_KIND}», "
-                              f"«{CHECK_NEAR}», «{CHECK_CONFLICT}», «{CHECK_OUTDOOR}»; пусто: не нужно"),
+                              f"«{CHECK_NEAR}», «{CHECK_NAME_KIND}», «{CHECK_DESCR}», «{CHECK_CONFLICT}», "
+                              f"«{CHECK_OUTDOOR}»; пусто: не нужно"),
     ("Входит в", "ID объекта, в который вошёл этот: корпус или отделение того же учреждения на той же площадке "
                  "(медицина) или запись с тем же названием в той же точке; пусто: самостоятельный объект"),
+    ("Тот же объект в других видах", "ID объектов базы другого вида с тем же названием (до запятой) в 20 м: "
+                                     "магазин бывает и продуктовым, и алкогольным, и табачным; виды остаются "
+                                     "отдельными строками, столбец их связывает; пусто: таких нет"),
     ("Записей", "сколько строк выгрузки слились в объект"),
     ("Яндекс: дата проверки", "дата нашего запроса к Яндекс Картам (пусто: не запрашивался)"),
 ]
@@ -181,7 +212,55 @@ def fold_kind(words: pd.Series) -> str:
     return sorted(said)[0]
 
 
-def one_delivery(path: Path, delivery: str, category: str) -> pd.DataFrame:
+def descriptor(name) -> str:
+    """2GIS's description: the text after the first comma, folded; «» for a place in the building."""
+    name = re.sub(r"[​-‍﻿]", "", str(name))
+    if "," not in name:
+        return ""
+    d = name.split(",", 1)[1].strip().lower().replace("ё", "е")
+    return "" if NOT_DESCR.match(d) else d
+
+
+class Descriptors:
+    """The dictionary: exact descriptions first, then «re:» patterns in file order (first match).
+
+    Patterns stand for descriptions that carry a proper name («…, филиал в г. Архангельске»,
+    «…, представительство в Архангельской области»): the public dictionary keeps the
+    generic words, not fragments of 2GIS names."""
+
+    def __init__(self, path: Path | None = DESCRIPTORS):
+        self.exact: dict[tuple[str, str], str] = {}
+        self.patterns: list[tuple[str, re.Pattern, str]] = []
+        if path is None or not path.exists():
+            return
+        for r in pd.read_csv(path, sep="\t", dtype=str).fillna("").itertuples():
+            d = r.descriptor.strip()
+            if d.startswith("re:"):
+                self.patterns.append((r.category, re.compile(d[3:]), r.verdict))
+            else:
+                self.exact[(r.category, d.lower().replace("ё", "е"))] = r.verdict
+
+    def get(self, key: tuple[str, str], default: str = "") -> str:
+        category, d = key
+        if not d:
+            return default
+        if key in self.exact:
+            return self.exact[key]
+        return next((v for c, p, v in self.patterns if c == category and p.search(d)), default)
+
+
+def load_descriptors(path: Path = DESCRIPTORS) -> Descriptors:
+    return Descriptors(path)
+
+
+def name_other_kind(name, category: str) -> bool:
+    """The name before the comma reads like a hospital, a state body or a firm of another kind."""
+    core = str(name).split(",", 1)[0].lower().replace("ё", "е")
+    return bool((category != "medicine" and NAME_MED.search(core)) or NAME_OTHER.search(core))
+
+
+def one_delivery(path: Path, delivery: str, category: str, descriptors: Descriptors | None = None) -> pd.DataFrame:
+    descriptors = descriptors or Descriptors(None)
     df = pd.read_excel(path, sheet_name="data")
     kind_col = df.columns[2]  # front: Подтверждено, Основания, «Вид?»
     kind_reasons = next((c for c in df.columns if str(c).endswith(": основания")), None)
@@ -211,6 +290,14 @@ def one_delivery(path: Path, delivery: str, category: str) -> pd.DataFrame:
         row["Источников"] = len(src)
         row["Подтверждено"] = int(d["Подтверждено (объект)"].max())
         row["Вид?"] = fold_kind(d[kind_col])
+        dsc = descriptor(named["name"])
+        said_by_2gis = descriptors.get((category, dsc), "")
+        row["Описание 2ГИС"] = f"{said_by_2gis}: {dsc}" if said_by_2gis else ""
+        undecided = row["Вид?"] in ("нет данных", "противоречие")
+        kind_by_descr = said_by_2gis == "нет" and undecided
+        descr_disagrees = bool(said_by_2gis) and row["Вид?"] in ("да", "нет") and said_by_2gis != row["Вид?"]
+        if said_by_2gis and undecided:
+            row["Вид?"] = said_by_2gis
         ya = set(d.get("Яндекс (наша): статус", pd.Series(dtype=str)).dropna().astype(str))
         # Our query read this sign closed and no other Yandex card counts for the
         # object (the contractor's hit on that same card is withdrawn upstream;
@@ -242,6 +329,7 @@ def one_delivery(path: Path, delivery: str, category: str) -> pd.DataFrame:
         why = (OUT_PLANNED if PLANNED.search(str(named["name"]).lower())
                else OUT_REGISTER if not rule and reg_only and row["Подтверждено"] == 1
                else OUT_OUTDOOR_NAME if not rule and outdoor else OUT_SOURCES if not rule
+               else OUT_KIND_DESCR if kind_by_descr
                else OUT_KIND if row["Вид?"] == "нет" else OUT_SPORT_KIND if sport_unsaid
                else OUT_CLOSED if closed else "")
         row["В базу"] = int(not why)
@@ -254,6 +342,8 @@ def one_delivery(path: Path, delivery: str, category: str) -> pd.DataFrame:
             else CHECK_REGISTER if why == OUT_REGISTER
             else CHECK_SPORT_KIND if why == OUT_SPORT_KIND
             else CHECK_NEAR if why == OUT_SOURCES and any(m <= NEAR_CHECK_M for m in near_m)
+            else CHECK_NAME_KIND if row["В базу"] and name_other_kind(named["name"], category)
+            else CHECK_DESCR if row["В базу"] and descr_disagrees
             else CHECK_CONFLICT if row["В базу"] and row["Вид?"] == "противоречие"
             else CHECK_OUTDOOR if row["В базу"] and rule == RULE_OUTDOOR and row["Источников"] == 1
             else "")
@@ -281,6 +371,7 @@ def one_delivery(path: Path, delivery: str, category: str) -> pd.DataFrame:
         rep = pool & ~out.index.isin(list(kept)) & out["Основание включения"].eq(RULE_OUTDOOR)
         cols = ["В базу", "Основание включения", "Почему не в базе", "Что проверить вручную"]
         out.loc[rep, cols] = [0, "", OUT_REPEAT, ""]
+        out = inherit_descr_kind(out)
         out = collapse_same_site(out, category)
     out.attrs["rows"] = len(df)
     return out
@@ -379,6 +470,54 @@ def same_site_pairs(g: pd.DataFrame, medicine: bool) -> list[tuple[int, int]]:
                     or (inst[j] and trade_kind(names[i], public_places=True) in PUBLIC_KINDS)):
                 pairs.append((i, j))
     return pairs
+
+
+def inherit_descr_kind(out: pd.DataFrame) -> pd.DataFrame:
+    """One sign at one point has one description: «Амелька-карамелька» (OSM) next to
+    «Амелька-карамелька, магазин кондитерских изделий» (2GIS) is the same shop, so the
+    record without a description takes the other's «нет» when its own kind is undecided;
+    a decided «да» stays and goes to the manual sheet."""
+    src = out.index[out["Почему не в базе"].isin([OUT_KIND_DESCR, OUT_KIND])
+                    & out["Описание 2ГИС"].astype(str).str.startswith("нет:")]
+    if not len(src):
+        return out
+    lat, lon = out["Широта"].to_numpy(float), out["Долгота"].to_numpy(float)
+    cores = out["Название"].map(_core).to_numpy()
+    cols = ["В базу", "Основание включения", "Почему не в базе", "Что проверить вручную"]
+    for i in src:
+        p = out.index.get_loc(i)
+        d = dist_to(lat[p], lon[p], lat, lon)
+        for q in np.flatnonzero((d <= SAME_POINT_M) & (cores == cores[p])):
+            j = out.index[q]
+            if j == i or out.at[j, "В базу"] != 1:
+                continue
+            if out.at[j, "Вид?"] in ("нет данных", "противоречие"):
+                out.loc[j, cols] = [0, "", OUT_KIND_DESCR, ""]
+                out.at[j, "Вид?"] = "нет"
+                out.at[j, "Описание 2ГИС"] = f"{out.at[i, 'Описание 2ГИС']} (запись в той же точке)"
+            elif not out.at[j, "Что проверить вручную"]:
+                out.at[j, "Что проверить вручную"] = CHECK_DESCR
+    return out
+
+
+def other_kinds(base: pd.DataFrame) -> list[str]:
+    """IDs of the same sign at the same point in the other categories of the base.
+
+    One shop is often a grocery, an alcohol and a tobacco point at once («Пятёрочка»);
+    the categories stay rows of their own (each was collected and checked apart), and
+    this column links them, so a count over all categories can take each place once.
+    """
+    lat, lon = base["Широта"].to_numpy(float), base["Долгота"].to_numpy(float)
+    cores = base["Название"].map(_core).to_numpy()
+    kinds = base["Вид объекта"].to_numpy()
+    ids = base["ID"].to_numpy()
+    inb = base["В базу"].eq(1).to_numpy()
+    res = [""] * len(base)
+    for p in np.flatnonzero(inb & (cores != "")):
+        d = dist_to(lat[p], lon[p], lat, lon)
+        q = np.flatnonzero(inb & (d <= SAME_POINT_M) & (cores == cores[p]) & (kinds != kinds[p]))
+        res[p] = "; ".join(ids[q])
+    return res
 
 
 def collapse_same_site(out: pd.DataFrame, category: str) -> pd.DataFrame:
@@ -525,19 +664,25 @@ def write_books(base: pd.DataFrame, st: pd.DataFrame, dups: pd.DataFrame, folder
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--run", type=Path, required=True, help="results directory of the run")
-    p.add_argument("--deliveries", type=Path, required=True)
+    p.add_argument("--run", type=Path, required=True, action="append",
+                   help="results directory of a run; repeat with --deliveries for several runs")
+    p.add_argument("--deliveries", type=Path, required=True, action="append")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--books", type=Path, help="folder for one workbook per category")
     p.add_argument("--stamp", default="", help="file name prefix of the books, e.g. 261125")
+    p.add_argument("--descriptors", type=Path, default=DESCRIPTORS, help="2GIS description dictionary (TSV)")
     a = p.parse_args(argv)
-    dl = pd.read_csv(a.deliveries, sep="\t")
+    if len(a.run) != len(a.deliveries):
+        raise SystemExit("--run and --deliveries go in pairs")
+    dl = pd.concat([pd.read_csv(f, sep="\t").assign(run=str(run)) for run, f in zip(a.run, a.deliveries,
+                                                                                      strict=True)])
+    descriptors = load_descriptors(a.descriptors)
     parts, stages = [], []
     for r in dl.itertuples():
-        files = sorted((a.run / r.delivery).glob("*_подтверждено.xlsx"))
+        files = sorted((Path(r.run) / r.delivery).glob("*_подтверждено.xlsx"))
         if len(files) != 1:
             raise SystemExit(f"{r.delivery}: expected one decided workbook, found {len(files)}")
-        t = one_delivery(files[0], r.delivery, r.category)
+        t = one_delivery(files[0], r.delivery, r.category, descriptors)
         parts.append(t)
         stages.append({"Город": r.city, "Вид объекта": CATEGORY_RU.get(r.category, r.category),
                        "Строк в выгрузке": t.attrs["rows"], "Объектов после склейки": len(t),
@@ -551,13 +696,20 @@ def main(argv=None) -> int:
                        "OSM и лицензия без подтверждения места": int((t["Почему не в базе"] == OUT_REGISTER).sum()),
                        "Часть того же учреждения или дубль": int((t["Почему не в базе"] == OUT_SAME).sum()),
                        "Спорт: вид не подтверждён": int((t["Почему не в базе"] == OUT_SPORT_KIND).sum()),
+                       "Вид «нет» по описанию 2ГИС": int((t["Почему не в базе"] == OUT_KIND_DESCR).sum()),
                        "Ещё не построен": int((t["Почему не в базе"] == OUT_PLANNED).sum()),
                        "В базе по 2ГИС с видом «да»": int((t["Основание включения"] == RULE_GIS).sum()),
                        "В базу": int(t["В базу"].sum())})
     base = pd.concat(parts, ignore_index=True)
+    base.insert(base.columns.get_loc("Входит в") + 1, "Тот же объект в других видах", other_kinds(base))
     # Groups no delivery checked would be a column of zeros that reads as «not found».
     checked = [c for c in GROUPS.values() if base[c].any()]
     base = base.drop(columns=[c for c in GROUPS.values() if c not in checked])
+    # A source never checked for a category (EGAIS for medicine, Roszdrav for tobacco) is
+    # empty there, not 0: a 0 would read as «looked and not found».
+    for c in checked:
+        unchecked = base.groupby("Вид объекта")[c].transform("sum").eq(0)
+        base[c] = base[c].astype("Int64").mask(unchecked)
     st = pd.DataFrame(stages)
     total = st.drop(columns=["Город"]).groupby("Вид объекта", sort=False).sum().reset_index()
     total.insert(0, "Город", "Все три города")

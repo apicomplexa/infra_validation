@@ -107,6 +107,43 @@ VENDING = re.compile(r"автомат|кофейн\w* самообслужива
 # sample: two of two stations among the tobacco points had none).  The kind cannot be
 # told from the sources, so a person looks.
 FUEL = re.compile(r"\bазс\b|\bагзс\b|заправ|лукойл|роснефть|татнефть|газпромнефть|архнефть|teboil|neste")
+# After the control sample the project keeps only what is confirmed (N. Mitkin,
+# 2026-11-29: «better no information than false or doubtful»).  Four passes over the
+# decided base:
+# 1. a cafe in the alcohol layer counts only with an EGAIS licence or a name that says
+#    bar, pub, beer, wine: the contractor's «Возможная подача алкоголя в общепите» is a
+#    guess (sample: 4 of 15 such cafes without a licence sold no alcohol); the cafe stays
+#    in catering, only the alcohol row goes;
+# 2. chain and object decisions from checks by hand and by queries
+#    (config/kind_rules.tsv by name, config/manual_decisions.tsv by ID);
+# 3. a shopping centre is a grocery only with a grocery shop of the base inside (the
+#    category's definition: «торговые центры с продуктовым магазином»).
+OUT_ALC_GUESS = "алкоголь: заведение общепита без лицензии ЕГАИС, продажа алкоголя не подтверждена"
+OUT_RULE = "проверено после выборки"
+OUT_TC = "продуктовые: торговый центр, продуктового магазина в нём в базе нет"
+ALC_GUESS = "Возможная подача алкоголя в общепите"
+ALC_STRONG = {"Подача алкоголя в барах и пабах", "Специализированная продажа алкоголя"}
+ALC_SHOP_GUESS = "Возможная продажа алкоголя в магазинах"
+ALC_WORDS = re.compile(r"(?:^|[\s,(«\"'`-])(?:бар|паб|pub|bar|лаунж|лаундж|lounge)(?:$|[\s,)»\"'-])|"
+                       r"пив|beer|brew|винн|вино|wine|крафт|разлив|rozliv|хмел|сидр|медовух|рюмочн|наливайк|"
+                       r"таверн|трактир|кабак")
+TC_NAME = re.compile(r"торгов\w*[- ]?(?:развлекательн\w* )?(?:центр|комплекс)|универмаг|молл\b|\bтц\b")
+TC_SHOP_M = 50.0  # 2GIS puts every organisation of a building at the building's point
+# 4. A shop whose tobacco sale is only the contractor's guess («Возможная продажа табачной
+#    продукции») and that stands within 100 m of a school, kindergarten, college or
+#    university of the base is out of the tobacco layer: the law bans tobacco retail there
+#    (Federal Law 15-ФЗ, art. 19 part 7: 100 m from the territory of an educational
+#    organisation), the large chains keep to it (control sample: a «Магнит» 80 m from a
+#    school had «нет сигарет» in its reviews).  Distance is point to point, so the zone is
+#    if anything underestimated; specialised tobacco and vape shops stay.
+OUT_SCHOOL = ("табак: магазин ближе 100 м от образовательной организации, продажа табака там запрещена "
+              "(ч. 7 ст. 19 Федерального закона № 15-ФЗ) и не подтверждена")
+TOB_GUESS = "Возможная продажа табачной продукции"
+SCHOOL_TYPES = ("Школы, гимназии и лицеи", "Детские сады и дошкольные учреждения",
+                "Учреждения высшего образования", "Учреждения среднего профессионального образования")
+SCHOOL_M = 100.0
+KIND_RULES = Path(__file__).resolve().parents[2] / "config" / "kind_rules.tsv"
+MANUAL = Path(__file__).resolve().parents[2] / "config" / "manual_decisions.tsv"
 # What a person should look at, first reason that applies (sheet «На ручную проверку»).
 CHECK_CLOSED = "не в базе: в Яндексе пометка «Больше не работает», закрыт ли объект"
 CHECK_NEAR = "не в базе: один источник, в Яндексе в 60 м карточка с другим названием"
@@ -199,7 +236,10 @@ VARIABLES = [
     ("Почему не в базе", f"первая из причин: «{OUT_PLANNED}», «{OUT_SOURCES}», «{OUT_REGISTER}», "
                          f"«{OUT_OUTDOOR_NAME}», «{OUT_VENDING}», «{OUT_KIND_DESCR}», «{OUT_KIND}», "
                          f"«{OUT_SPORT_KIND}», "
-                         f"«{OUT_CLOSED}», «{OUT_REPEAT}», «{OUT_SAME}»; пусто: объект в базе"),
+                         f"«{OUT_CLOSED}», «{OUT_REPEAT}», «{OUT_SAME}»; после контрольной выборки: "
+                         f"«{OUT_ALC_GUESS}», «{OUT_RULE}: …» (решение по сети или по объекту, "
+                         f"config/kind_rules.tsv и manual_decisions.tsv), «{OUT_TC}», «{OUT_SCHOOL}»; "
+                         f"пусто: объект в базе"),
     ("Что проверить вручную", f"первая из причин: «{CHECK_CLOSED}», «{CHECK_REGISTER}», «{CHECK_SPORT_KIND}», "
                               f"«{CHECK_NEAR}», «{CHECK_NAME_KIND}», «{CHECK_FUEL}», «{CHECK_DESCR}», "
                               f"«{CHECK_CONFLICT}», "
@@ -521,6 +561,57 @@ def inherit_descr_kind(out: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def after_sample_checks(base: pd.DataFrame, rules: Path | None = KIND_RULES,
+                        manual: Path | None = MANUAL) -> pd.DataFrame:
+    """The four passes of «keep only what is confirmed» over the decided base (see ALC_GUESS, OUT_SCHOOL)."""
+    base = base.copy()
+    cols = ["В базу", "Основание включения", "Почему не в базе", "Что проверить вручную"]
+    ru = {v: k for k, v in CATEGORY_RU.items()}
+    cat = base["Вид объекта"].map(ru)
+    name = base["Название"].astype(str).str.lower().str.replace("ё", "е")
+    core = base["Название"].map(_core)
+    inb = base["В базу"].eq(1)
+    # 1. a cafe of the alcohol layer on the contractor's guess alone
+    types = base["Типы"].fillna("").astype(str).str.split("; ").map(set)
+    guess = types.map(lambda t: ALC_GUESS in t and not (t & ALC_STRONG) and t <= {ALC_GUESS, ALC_SHOP_GUESS})
+    lic = base["egais"].fillna(0).astype(int).eq(1) if "egais" in base else pd.Series(False, index=base.index)
+    alc = inb & cat.eq("alcohol") & guess & ~lic & ~name.str.contains(ALC_WORDS)
+    base.loc[alc, cols] = [0, "", OUT_ALC_GUESS, ""]
+    # 2. decisions by name pattern and by ID
+    if rules is not None and rules.exists():
+        for r in pd.read_csv(rules, sep="\t", dtype=str).fillna("").itertuples():
+            hit = base["В базу"].eq(1) & cat.eq(r.category) & core.str.contains(r.pattern, regex=True)
+            if r.verdict == "нет":
+                base.loc[hit, cols] = [0, "", f"{OUT_RULE}: {r.reason}", ""]
+    if manual is not None and manual.exists():
+        for r in pd.read_csv(manual, sep="\t", dtype=str).fillna("").itertuples():
+            hit = base["ID"].eq(r.ID) & base["В базу"].eq(1)
+            if r.verdict == "нет":
+                base.loc[hit, cols] = [0, "", f"{OUT_RULE}: {r.reason}", ""]
+            elif r.verdict == "да":
+                base.loc[hit, "Что проверить вручную"] = ""
+    # 3. a shopping centre without a grocery shop of the base at its building
+    gro = base["В базу"].eq(1) & cat.eq("grocery")
+    tc = gro & name.str.contains(TC_NAME)
+    shops = gro & ~tc
+    lat, lon = base["Широта"].to_numpy(float), base["Долгота"].to_numpy(float)
+    sl, so = lat[shops.to_numpy()], lon[shops.to_numpy()]
+    for i in base.index[tc]:
+        p = base.index.get_loc(i)
+        if not (dist_to(lat[p], lon[p], sl, so) <= TC_SHOP_M).any():
+            base.loc[i, cols] = [0, "", OUT_TC, ""]
+    # 4. a shop on the tobacco guess alone near a school (see OUT_SCHOOL)
+    school = (base["В базу"].eq(1) & cat.eq("education")
+              & types.map(lambda t: bool(t & set(SCHOOL_TYPES)))).to_numpy()
+    el, eo = lat[school], lon[school]
+    guess_only = base["В базу"].eq(1) & cat.eq("tobacco") & types.map(lambda t: t == {TOB_GUESS})
+    for i in base.index[guess_only]:
+        p = base.index.get_loc(i)
+        if (dist_to(lat[p], lon[p], el, eo) < SCHOOL_M).any():
+            base.loc[i, cols] = [0, "", OUT_SCHOOL, ""]
+    return base
+
+
 def other_kinds(base: pd.DataFrame) -> list[str]:
     """IDs of the same sign at the same point in the other categories of the base.
 
@@ -692,6 +783,8 @@ def main(argv=None) -> int:
     p.add_argument("--books", type=Path, help="folder for one workbook per category")
     p.add_argument("--stamp", default="", help="file name prefix of the books, e.g. 261125")
     p.add_argument("--descriptors", type=Path, default=DESCRIPTORS, help="2GIS description dictionary (TSV)")
+    p.add_argument("--kind-rules", type=Path, default=KIND_RULES, help="decisions by name pattern (TSV)")
+    p.add_argument("--manual", type=Path, default=MANUAL, help="decisions by object ID (TSV)")
     a = p.parse_args(argv)
     if len(a.run) != len(a.deliveries):
         raise SystemExit("--run and --deliveries go in pairs")
@@ -723,6 +816,13 @@ def main(argv=None) -> int:
                        "В базе по 2ГИС с видом «да»": int((t["Основание включения"] == RULE_GIS).sum()),
                        "В базу": int(t["В базу"].sum())})
     base = pd.concat(parts, ignore_index=True)
+    before = base.groupby(["Город", "Вид объекта"])["В базу"].sum()
+    base = after_sample_checks(base, a.kind_rules, a.manual)
+    after = base.groupby(["Город", "Вид объекта"])["В базу"].sum()
+    for s in stages:
+        k = (s["Город"], s["Вид объекта"])
+        s["Убрано проверкой после выборки"] = int(before.get(k, 0) - after.get(k, 0))
+        s["В базу"] = int(after.get(k, 0))
     base.insert(base.columns.get_loc("Входит в") + 1, "Тот же объект в других видах", other_kinds(base))
     # Groups no delivery checked would be a column of zeros that reads as «not found».
     checked = [c for c in GROUPS.values() if base[c].any()]

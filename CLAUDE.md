@@ -114,9 +114,11 @@ the matching rules found by checking against the supervisor's manual review).
   `config/descriptor_dictionary.tsv` (decides only an undecided kind; keep proper names out of
   it, use `re:` patterns) and links one place across categories («Тот же объект в других видах»)
   (`docs/changes/2026-11-29-unified-seven-kinds.md`). His pipeline's verdicts are never recomputed.
-  After the control sample (2026-11-29): a coffee or snack machine and a self-service «кофейня»
-  are not catering (`VENDING`, «Вид?» = «автомат», out of the base); a filling station among
-  the tobacco points goes to the manual sheet (`FUEL`) (`docs/changes/2026-11-29-control-sample-rules.md`).
+  After the control sample (2026-11-29) the base keeps only what is confirmed: a coffee or snack
+  machine is not catering (`VENDING`); `after_sample_checks` drops alcohol-layer cafes without an
+  EGAIS licence or an alcohol word, grocery shopping centres without a grocery shop inside, tobacco
+  guess-only shops within 100 m of a school (15-ФЗ), and applies `config/kind_rules.tsv` (by name)
+  and `config/manual_decisions.tsv` (by ID, with the reason) (`docs/changes/2026-11-29-control-sample-rules.md`).
 - Windows without WSL: Docker Desktop, image `ghcr.io/prefix-dev/pixi:latest`, pixi
   env in volume `infra_pixi` mounted at `/work/.pixi`:
   `docker run --rm -v "<repo>:/work" -v infra_pixi:/work/.pixi -w /work ghcr.io/prefix-dev/pixi:latest bash -c "pixi run snakemake --cores 8 --configfile config/finalest_nm.yaml -- all"`;

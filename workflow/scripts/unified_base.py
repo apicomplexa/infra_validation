@@ -78,6 +78,12 @@ OUTDOOR_COMMON = frozenset({
     "трасса", "аллея", "бульвар", "набережная", "зона", "отдыха", "для", "и", "на", "с", "у", "в"})
 RULE_TWO = "2+ независимых источника"
 RULE_OUTDOOR = "городская среда: OSM"
+# A 2GIS card whose own description says the kind is real far more often than not:
+# 11 of 11 in the calibration sample (medicine, grocery, education; 2026-11-29); Yandex
+# missed them because it does not recognise typical names («Магазин овощей и фруктов»).
+# Sport stays out (3 of 6): its search words caught firms.
+RULE_GIS = "2ГИС и вид подтверждён описанием"
+GIS_ALONE = {"medicine", "grocery", "education"}
 # Why an object stays out of the base, first reason that applies.
 OUT_SOURCES = "меньше двух источников"
 OUT_KIND = "вид «нет»"
@@ -86,6 +92,8 @@ OUT_OUTDOOR_NAME = "уличный спорт: название не похож�
 OUT_REPEAT = "уличный спорт: повтор названия в городе (часть того же места)"
 OUT_REGISTER = "OSM и лицензия: место не подтверждено"
 OUT_SAME = "часть того же учреждения или дубль (см. «Входит в»)"
+OUT_SPORT_KIND = "спорт: вид не подтверждён описанием"
+OUT_PLANNED = "ещё не построен (планируемый, строящийся)"
 DUP_RADIUS_M = 30.0
 # What a person should look at, first reason that applies (sheet «На ручную проверку»).
 CHECK_CLOSED = "не в базе: в Яндексе пометка «Больше не работает», закрыт ли объект"
@@ -93,10 +101,12 @@ CHECK_NEAR = "не в базе: один источник, в Яндексе в 
 CHECK_CONFLICT = "в базе, но источники расходятся, относится ли объект к виду"
 CHECK_OUTDOOR = "в базе только по OSM (уличный спорт): есть ли площадка на месте"
 CHECK_REGISTER = "не в базе: только OSM и лицензия, стоит ли организация в этой точке (могла переехать)"
+CHECK_SPORT_KIND = "не в базе: спорт, описание не подтверждает вид, спортивный ли это объект"
 NEAR_CHECK_M = 60.0
 YANDEX_REGION = {"Архангельск": "20/arkhangelsk", "Северодвинск": "10849/severodvinsk", "Новодвинск": "20/arkhangelsk"}
 
 HOUSE = re.compile(r",\s*\d")  # «улица, дом»: the export's address with a house number
+PLANNED = re.compile(r"планируем|строящ|проектируем")  # «Планируемый ФОК… пока не построили»
 
 # One state medical institution on one site is one object: 2GIS files every building
 # and department as a card of its own («Областная детская больница», Обводный канал,
@@ -143,12 +153,14 @@ VARIABLES = [
                                    "и другая карточка Яндекса за объект не засчитана; 0: нет или не запрашивался"),
     ("В базу", "1: строка пилотной базы: выполнено «Основание включения», «Вид?» не «нет», "
                "«Яндекс: больше не работает» = 0"),
-    ("Основание включения", f"«{RULE_TWO}» или, для скверов, воркаутов, площадок, коробок и "
-                            f"велодорожек, «{RULE_OUTDOOR}» (объект есть в OSM); пусто: не включён"),
-    ("Почему не в базе", f"первая из причин: «{OUT_SOURCES}», «{OUT_REGISTER}», «{OUT_OUTDOOR_NAME}», "
-                         f"«{OUT_KIND}», «{OUT_CLOSED}», «{OUT_REPEAT}», «{OUT_SAME}»; пусто: объект в базе"),
-    ("Что проверить вручную", f"первая из причин: «{CHECK_CLOSED}», «{CHECK_REGISTER}», «{CHECK_NEAR}», "
-                              f"«{CHECK_CONFLICT}», «{CHECK_OUTDOOR}»; пусто: не нужно"),
+    ("Основание включения", f"«{RULE_TWO}»; для скверов, воркаутов, площадок, коробок и велодорожек "
+                            f"«{RULE_OUTDOOR}» (объект есть в OSM); для медицины, продуктовых и образования "
+                            f"«{RULE_GIS}» (карточка 2ГИС, описание которой подтверждает вид); пусто: не включён"),
+    ("Почему не в базе", f"первая из причин: «{OUT_PLANNED}», «{OUT_SOURCES}», «{OUT_REGISTER}», "
+                         f"«{OUT_OUTDOOR_NAME}», «{OUT_KIND}», «{OUT_SPORT_KIND}», «{OUT_CLOSED}», «{OUT_REPEAT}», "
+                         f"«{OUT_SAME}»; пусто: объект в базе"),
+    ("Что проверить вручную", f"первая из причин: «{CHECK_CLOSED}», «{CHECK_REGISTER}», «{CHECK_SPORT_KIND}», "
+                              f"«{CHECK_NEAR}», «{CHECK_CONFLICT}», «{CHECK_OUTDOOR}»; пусто: не нужно"),
     ("Входит в", "ID объекта, в который вошёл этот: корпус или отделение того же учреждения на той же площадке "
                  "(медицина) или запись с тем же названием в той же точке; пусто: самостоятельный объект"),
     ("Записей", "сколько строк выгрузки слились в объект"),
@@ -172,6 +184,7 @@ def fold_kind(words: pd.Series) -> str:
 def one_delivery(path: Path, delivery: str, category: str) -> pd.DataFrame:
     df = pd.read_excel(path, sheet_name="data")
     kind_col = df.columns[2]  # front: Подтверждено, Основания, «Вид?»
+    kind_reasons = next((c for c in df.columns if str(c).endswith(": основания")), None)
     obj = "Объект (склеен)"
     df["_src"] = df["Источники"].fillna("").astype(str).str.split("; ")
     rows = []
@@ -213,10 +226,24 @@ def one_delivery(path: Path, delivery: str, category: str) -> pd.DataFrame:
         # do not place an object.
         reg_only = src == {"OSM", "Росздравнадзор"}
         confirmed = row["Подтверждено"] == 1 and not reg_only
-        rule = (RULE_TWO if confirmed else RULE_OUTDOOR if outdoor and name_ok else "")
-        why = (OUT_REGISTER if not rule and reg_only and row["Подтверждено"] == 1
+        gis_kind = category in GIS_ALONE and src == {"2GIS"} and row["Вид?"] == "да" and not closed
+        rule = (RULE_TWO if confirmed else RULE_OUTDOOR if outdoor and name_ok else RULE_GIS if gis_kind else "")
+        # Sport needs the kind said, not just not denied: 9 of 10 sport objects of the base with
+        # «нет данных» were firms (transport, dealers, ceilings; calibration sample, 2026-11-29).
+        # An outdoor place on OSM has no description to say it and keeps its own rule.
+        # The card's own description or the name saying «sport» is enough even when a
+        # Yandex rubric disagrees («Скала, спортивный комплекс» / рубрика «сауна»).
+        said = d[kind_reasons].astype(str) if kind_reasons else pd.Series(dtype=str)
+        own = ("2GIS, описание в названии", "название:")
+        said_yes = any(seg.strip().startswith(own) and seg.strip().endswith("→ да")
+                       for t in said for seg in t.split(" | "))
+        sport_unsaid = (category == "sport" and rule == RULE_TWO and row["Вид?"] != "да" and not said_yes
+                        and not (outdoor and name_ok))
+        why = (OUT_PLANNED if PLANNED.search(str(named["name"]).lower())
+               else OUT_REGISTER if not rule and reg_only and row["Подтверждено"] == 1
                else OUT_OUTDOOR_NAME if not rule and outdoor else OUT_SOURCES if not rule
-               else OUT_KIND if row["Вид?"] == "нет" else OUT_CLOSED if closed else "")
+               else OUT_KIND if row["Вид?"] == "нет" else OUT_SPORT_KIND if sport_unsaid
+               else OUT_CLOSED if closed else "")
         row["В базу"] = int(not why)
         row["Основание включения"] = rule if row["В базу"] else ""
         row["Почему не в базе"] = why
@@ -225,6 +252,7 @@ def one_delivery(path: Path, delivery: str, category: str) -> pd.DataFrame:
         row["Что проверить вручную"] = (
             CHECK_CLOSED if why == OUT_CLOSED
             else CHECK_REGISTER if why == OUT_REGISTER
+            else CHECK_SPORT_KIND if why == OUT_SPORT_KIND
             else CHECK_NEAR if why == OUT_SOURCES and any(m <= NEAR_CHECK_M for m in near_m)
             else CHECK_CONFLICT if row["В базу"] and row["Вид?"] == "противоречие"
             else CHECK_OUTDOOR if row["В базу"] and rule == RULE_OUTDOOR and row["Источников"] == 1
@@ -512,6 +540,9 @@ def main(argv=None) -> int:
                            [OUT_OUTDOOR_NAME, OUT_REPEAT]).sum()),
                        "OSM и лицензия без подтверждения места": int((t["Почему не в базе"] == OUT_REGISTER).sum()),
                        "Часть того же учреждения или дубль": int((t["Почему не в базе"] == OUT_SAME).sum()),
+                       "Спорт: вид не подтверждён": int((t["Почему не в базе"] == OUT_SPORT_KIND).sum()),
+                       "Ещё не построен": int((t["Почему не в базе"] == OUT_PLANNED).sum()),
+                       "В базе по 2ГИС с видом «да»": int((t["Основание включения"] == RULE_GIS).sum()),
                        "В базу": int(t["В базу"].sum())})
     base = pd.concat(parts, ignore_index=True)
     # Groups no delivery checked would be a column of zeros that reads as «not found».

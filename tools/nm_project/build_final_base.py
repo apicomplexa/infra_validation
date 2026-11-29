@@ -1,0 +1,204 @@
+# ruff: noqa: E501, B905  (project script: long Russian strings; zips are over equal-length columns)
+"""Итоговая база семи видов для А.В. Кудрявцева и раздела отчёта (29.11.2026).
+
+Источник: сборка `infra_validation/workflow/scripts/unified_base.py` по двум прогонам
+(медицина, продукты, образование, спорт Н.А. Митькина; общепит, алкоголь, табак А.В. Зоболева)
+с общими правилами и проверкой после контрольной выборки (решения D36, D37). По сравнению с
+файлом v2 (`build_base_v2.py`):
+- «Адрес» итоговый: адрес выгрузки, если в нём есть дом, иначе по точке из OSM; для скверов и
+  площадок «рядом с домом: …»; адрес выгрузки сохранён в «Адрес_выгрузки», способ и расстояние
+  в «Адрес_источник» и «Адрес_расстояние_м»;
+- «Датавыгрузки» из имени файла выгрузки партнёра;
+- «Место»: один номер на место для строк разных видов (продуктовый, алкоголь и табак в одном
+  магазине), чтобы считать места без повторов;
+- «producer» в xlsx словами (az, nm), в dta числом с меткой значения;
+- лист «Переменные» описывает каждую переменную, в том числе что значит пустая ячейка.
+
+    python /proj/scripts/cleaning/build_final_base.py      (в контейнере конвейера: /work, /proj)
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from av_addresses_types import OSM, fill_addresses, main_type, osm_index  # noqa: E402
+
+ROOT = Path("/proj")
+WORK = Path("/work")
+SRC = WORK / "results/unified_all/unified_base.xlsx"
+DELIVERIES = [WORK / "config/deliveries_finalest_nm.tsv", WORK / "config/deliveries_finalest.tsv"]
+OUT_DIR = ROOT / "data/cleaned/261129 Итоговая база для А.В. Кудрявцева"
+STEM = "261129_Итоговая_база_7_видов"
+AZ = {"Общепит", "Алкоголь", "Табак"}  # виды А.В. Зоболева
+SOURCES = ["OSM", "GIS", "yandex", "overture", "fsq", "egais", "roszdrav"]
+EMPTY = " Пусто: источник для этого вида не проверялся (не путать с 0: проверялся и не найден)."
+VARS = [
+    ("producer", "Чей конвейер решил существование объекта: az (Зоболев А.В.: общепит, алкоголь, табак), "
+                 "nm (Митькин Н.А.: медицина, продукты, образование, спорт); в dta 1 = az, 2 = nm"),
+    ("ID", "Номер объекта: поставка партнёра (город и вид) и номер объединённого объекта в ней; прежние ID "
+           "файлов 25.11.2026 и 29.11.2026 сохранены"),
+    ("Место", "Номер места: у строк разных видов с одной вывеской в одной точке (до 20 м) он общий, например "
+              "продуктовый магазин, где продают алкоголь и табак; только для объектов базы"),
+    ("Город", "Городской округ: Архангельск, Северодвинск, Новодвинск (все точки базы внутри границ округа по OSM)"),
+    ("Район", "Район по выгрузке партнёра (поле district первой записи объекта)"),
+    ("Адрес", "Итоговый адрес: из выгрузки, если в нём есть номер дома, иначе по точке из открытых данных OSM "
+              "о зданиях; для скверов и площадок «рядом с домом: …» (ориентир, не адрес)"),
+    ("Адрес_выгрузки", "Адрес, как он записан в выгрузке партнёра (бывает без номера дома или с названием местности)"),
+    ("Адрес_источник", "Откуда итоговый адрес: выгрузка; OSM: здание (точка внутри здания); та же точка, другая "
+                       "запись (запись базы с адресом не дальше 10 м); OSM: ближайший дом (не дальше 30 м); "
+                       "OSM: ориентир (ближайший дом не дальше 150 м, для скверов и площадок); не найден"),
+    ("Адрес_расстояние_м", "Расстояние от точки объекта до дома, по которому взят адрес, м (для ближайшего дома "
+                           "и ориентира)"),
+    ("Широта", "Широта точки объекта, WGS 84; точка записи 2ГИС, если она есть, иначе OSM"),
+    ("Долгота", "Долгота точки объекта, WGS 84"),
+    ("Видобъекта", "Вид объекта: медицинские организации, продуктовые магазины, образование, спортивные объекты, "
+                   "общепит, алкоголь, табак"),
+    ("Тип_основной", "Один наиболее вероятный тип объекта внутри вида"),
+    ("Тип_как", "Как выбран тип: по названию и описанию 2ГИС или из выгрузки (единственный тип, по умолчанию)"),
+    ("Типы", "Все типы партнёра у записей объекта через «; » (тип задавался поисковым словом)"),
+    ("Название", "Название записи 2ГИС, если она есть, иначе записи OSM; 2ГИС пишет «Вывеска, описание»"),
+    ("Другиеназвания", "Названия остальных записей объекта через «; »"),
+    ("OSM", "1: объект найден в OpenStreetMap (запись выгрузки); 0: нет"),
+    ("GIS", "1: объект найден в справочнике 2ГИС (запись выгрузки); 0: нет"),
+    ("yandex", "1: наш запрос к Яндекс Картам по названию рядом с точкой нашёл действующую карточку того же объекта "
+               "(а не отметка партнёра по адресу и рубрике); 0: не нашёл или не запрашивался"),
+    ("overture", "1: найдено место в наборе Overture Maps (выпуск 2026-10-21.0) с тем же названием рядом; 0: нет"
+                 + EMPTY),
+    ("fsq", "1: найдено место в наборе Foursquare OS Places (выпуск 15.10.2026), обновлённое не раньше 01.01.2022 и "
+            "не закрытое; 0: нет." + EMPTY + " Проверялся для общепита, алкоголя и табака"),
+    ("egais", "1: у объекта своя действующая лицензия ЕГАИС с совпавшим названием (реестр ФСРАР, снимок 01.07.2026); "
+              "0: нет." + EMPTY + " Проверялся для общепита и алкоголя"),
+    ("roszdrav", "1: название объекта среди держателей медицинских лицензий по его адресу (реестр Росздравнадзора, "
+                 "отметка партнёра); 0: нет." + EMPTY + " Проверялся для медицины"),
+    ("Источников", "Число независимых источников, в которых найден объект"),
+    ("Подтверждено", "1: найден не меньше чем в двух независимых источниках"),
+    ("Вид", "Относится ли объект к своему виду по описаниям источников: да, нет, противоречие, нет данных, "
+            "автомат (общепит: торговый автомат или кофейня самообслуживания)"),
+    ("Описание2ГИС", "Описание из названия 2ГИС и решение словаря описаний («нет: станция зарядки электромобилей»); "
+                     "пусто: описания нет в словаре"),
+    ("Яндексбольшенеработает", "1: наш запрос нашёл эту вывеску в Яндекс Картах с пометкой «Больше не работает», "
+                               "и работающей карточки с тем же названием в 60 м нет; 0: нет"),
+    ("Вбазу", "1: объект входит в итоговую базу; 0: не входит (причина в «Почемуневбазе»)"),
+    ("Основаниевключения", "Почему объект в базе: 2+ независимых источника; городская среда: OSM (сквер, площадка, "
+                           "каток, велодорожка); 2ГИС и вид подтверждён описанием (медицина, продукты, образование)"),
+    ("Почемуневбазе", "Первая причина, по которой объект не вошёл в базу; «проверено после выборки: …» означает "
+                      "решение по сети или объекту после контрольной выборки с основанием"),
+    ("Входитв", "ID объекта, частью которого признан этот (корпус учреждения или повтор в той же точке)"),
+    ("Тотжеобъектвдругихвидах", "ID объектов базы другого вида с той же вывеской в 20 м"),
+    ("Записей", "Сколько строк выгрузки партнёра объединены в объект"),
+    ("Датавыгрузки", "Дата файла выгрузки партнёра, из которого взят объект"),
+    ("Яндексдатапроверки", "Дата нашего запроса к Яндекс Картам (пусто: не запрашивался)"),
+]
+ORDER = [v for v, _ in VARS]
+
+
+def stata_name(col: str) -> str:
+    return re.sub(r"[\s:?«»,()]", "", col)
+
+
+def delivery_dates() -> dict[str, str]:
+    out = {}
+    for f in DELIVERIES:
+        for r in pd.read_csv(f, sep="\t").itertuples():
+            m = re.search(r"_(\d{4})-(\d{2})-(\d{2})_", str(r.path))
+            out[r.delivery] = f"{m.group(3)}.{m.group(2)}.{m.group(1)}" if m else ""
+    return out
+
+
+def places(b: pd.DataFrame) -> list[str]:
+    """One number per place: union of «Тот же объект в других видах» links among base objects."""
+    parent = {i: i for i in b["ID"]}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i, links in zip(b["ID"], b["Тотжеобъектвдругихвидах"].fillna("").astype(str)):
+        for j in [s for s in links.split("; ") if s]:
+            if j in parent:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[max(ri, rj)] = min(ri, rj)
+    return [find(i) for i in b["ID"]]
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out-dir", type=Path, default=OUT_DIR)
+    ap.add_argument("--stem", default=STEM)
+    a = ap.parse_args(argv)
+    b = pd.read_excel(SRC, sheet_name="База")
+    stages = pd.read_excel(SRC, sheet_name="Этапы")
+    b = b.rename(columns=stata_name)
+    b.insert(0, "producer", np.where(b["Видобъекта"].isin(AZ), "az", "nm"))
+    raw = b["Адрес"].fillna("").astype(str)
+    lat, lon = b["Широта"].to_numpy(float), b["Долгота"].to_numpy(float)
+    addr, how = fill_addresses(raw, lat, lon, osm_index(OSM))
+    dist = [float(m.group(1)) if (m := re.search(r", (\d+) м$", h)) else np.nan for h in how]
+    how = [re.sub(r", \d+ м$", "", h) for h in how]
+    b["Адрес_выгрузки"] = raw
+    b["Адрес"] = [f"рядом с домом: {x}" if h.startswith("OSM: ориентир") and x else x for x, h in zip(addr, how)]
+    b["Адрес_источник"], b["Адрес_расстояние_м"] = how, dist
+    tp = [main_type(k, t, n, o) for k, t, n, o in zip(b["Видобъекта"], b["Типы"].fillna(""), b["Название"],
+                                                      b["Другиеназвания"].fillna(""), strict=True)]
+    b["Тип_основной"], b["Тип_как"] = [t for t, _ in tp], [h for _, h in tp]
+    dates = delivery_dates()
+    b["Датавыгрузки"] = b["ID"].str.split(":").str[0].map(dates).fillna("")
+    inb = b["Вбазу"].eq(1)
+    b["Место"] = ""
+    b.loc[inb, "Место"] = places(b[inb])
+    b = b[[c for c in ORDER if c in b.columns]]
+    for c in b.columns:
+        if b[c].dtype == object:
+            b[c] = b[c].fillna("").astype(str)
+    for c in SOURCES:
+        if c in b:
+            b[c] = pd.to_numeric(b[c], errors="coerce").astype(float)
+    desc = dict(VARS)
+    out = a.out_dir
+    out.mkdir(parents=True, exist_ok=True)
+    dta = b.copy()
+    dta["producer"] = dta["producer"].map({"az": 1, "nm": 2}).astype("int8")
+    long = [c for c in dta.columns if dta[c].dtype == object and dta[c].str.encode("utf-8").str.len().max() > 2000]
+    dta.to_stata(out / f"{a.stem}.dta", version=118, write_index=False, convert_strl=long,
+                 variable_labels={k: v[:80] for k, v in desc.items() if k in dta},
+                 value_labels={"producer": {1: "az", 2: "nm"}},
+                 data_label="Final base, 7 kinds, Arkhangelsk, Severodvinsk, Novodvinsk (2026-11-29)")
+    base = b[inb]
+    summary = pd.crosstab(base["Видобъекта"], base["Город"], margins=True, margins_name="Всего")
+    n_places = base["Место"].nunique()
+    variables = pd.DataFrame([(v, d) for v, d in VARS if v in b.columns], columns=["Переменная", "Что значит"])
+    with pd.ExcelWriter(out / f"{a.stem}.xlsx", engine="openpyxl") as xw:
+        base.to_excel(xw, sheet_name="База", index=False)
+        b.to_excel(xw, sheet_name="Все объекты", index=False)
+        summary.to_excel(xw, sheet_name="Сводка")
+        stages.to_excel(xw, sheet_name="Этапы", index=False)
+        variables.to_excel(xw, sheet_name="Переменные", index=False)
+    # one workbook per kind, from the same final table: the base, every object of the kind, the variables
+    books = out / "По видам"
+    books.mkdir(exist_ok=True)
+    stamp = a.stem.split("_")[0]
+    for kind, g in b.groupby("Видобъекта", sort=True):
+        g = g.sort_values(["Город", "Адрес"])
+        with pd.ExcelWriter(books / f"{stamp} {kind}.xlsx", engine="openpyxl") as xw:
+            g[g["Вбазу"].eq(1)].to_excel(xw, sheet_name="База", index=False)
+            g.to_excel(xw, sheet_name="Все объекты", index=False)
+            variables.to_excel(xw, sheet_name="Переменные", index=False)
+    print(f"{len(b)} объектов, в базе {len(base)}, мест {n_places}")
+    print(summary.to_string())
+    print(pd.crosstab(base["Видобъекта"], base["Адрес_источник"]).to_string())
+    print("пустой адрес в базе:", int(base["Адрес"].eq("").sum()))
+    print(f"wrote {out / a.stem}.dta / .xlsx")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

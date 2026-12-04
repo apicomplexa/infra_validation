@@ -1,9 +1,9 @@
 # ruff: noqa: E501  (project script: long Russian strings)
-"""Сводная книга по итоговой базе для А.В. Кудрявцева (29.11.2026).
+"""Сводная книга по итоговой базе для А.В. Кудрявцева (29.11.2026; один лист с 04.12.2026).
 
-А.В. просил сводные числа объектов по итогам проверки (22.11.2026). Книга в один взгляд: виды по
+А.В. просил сводные числа объектов по итогам проверки (22.11.2026). Один лист сверху вниз: виды по
 городам и округам Архангельска, основные типы, источники, причины исключения, точность. Только
-агрегаты, без объектов.
+агрегаты, без объектов. Оформление и итоги формулами: `xlsx_onesheet.py`.
 
     python scripts/cleaning/build_summary_book.py
 """
@@ -12,8 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
+from xlsx_onesheet import OneSheet, RowSum, Sum
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = ROOT / "data/cleaned/261129 Итоговая база для А.В. Кудрявцева"
@@ -53,7 +52,7 @@ def reason(w: str) -> str:
     if w.startswith(("проверено после выборки: повтор", "проверено после выборки: историческое")):
         return "этап 8: повтор той же вывески рядом"
     if w.startswith("проверено после выборки: ручная проверка руководителя"):
-        return "этап 8: по ручной проверке руководителя проекта"
+        return "этап 8: по ручной проверке руководителя НИР"
     if w.startswith("проверено после выборки"):
         return "этап 8: вид или существование не подтверждены при проверке"
     if w.startswith("промышленность"):
@@ -61,102 +60,122 @@ def reason(w: str) -> str:
     return w
 
 
-def style(ws, widths: dict[int, int] | None = None) -> None:
-    head = PatternFill("solid", fgColor="DDE4EE")
-    thin = Side(style="thin", color="999999")
-    for cell in ws[1]:
-        cell.font = Font(bold=True)
-        cell.fill = head
-        cell.alignment = Alignment(wrap_text=True, vertical="center", horizontal="center")
-    for row in ws.iter_rows():
-        for cell in row:
-            cell.border = Border(top=thin, bottom=thin, left=thin, right=thin)
-            if isinstance(cell.value, (int, float)) and cell.row > 1:
-                cell.number_format = "# ##0" if float(cell.value).is_integer() else "0.0"
-    for col in range(1, ws.max_column + 1):
-        ws.column_dimensions[get_column_letter(col)].width = (widths or {}).get(col, 14)
-    last = ws.cell(row=ws.max_row, column=1)
-    if str(last.value).startswith(("Всего", "Мест")):
-        for cell in ws[ws.max_row]:
-            cell.font = Font(bold=True)
-    ws.freeze_panes = "B2"
+
+
+SHORT = {"Медицинские организации": "Медицина", "Продуктовые магазины": "Продукты", "Образование": "Образование",
+         "Спортивные объекты": "Спорт", "Общепит": "Общепит", "Алкоголь": "Алкоголь", "Табак": "Табак",
+         "Промышленные предприятия": "Промышлен-ность", "Остановки общественного транспорта": "Остановки"}
+
+
+def num(n: int) -> str:
+    """Russian typography: four digits together, from five a non-breaking space between groups."""
+    return str(n) if n < 10000 else f"{n:,}".replace(",", " ")
+
+
+def plural(n: int, one: str, few: str, many: str) -> str:
+    """5073 объекта, 9960 объектов, 21 объект."""
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    return few if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else many
 
 
 def main() -> int:
     b = pd.read_excel(BASE, sheet_name="Все объекты")
     base = b[b["Вбазу"].eq(1)]
-    t1 = pd.crosstab(base["Видобъекта"], base["Город"]).reindex(index=KINDS, columns=CITIES, fill_value=0)
-    t1["Всего"] = t1.sum(axis=1)
-    t1.loc["Всего объектов"] = t1.sum()
+    n9 = len(KINDS)
+    s = OneSheet("Сводка по итоговой базе геоданных", [44] + [15] * 10, "Сводка")
+    s.paragraph(f"Архангельск, Северодвинск, Новодвинск. База сформирована 29.11.2026: {num(len(base))} "
+                f"{plural(len(base), 'объект', 'объекта', 'объектов')} "
+                f"девяти видов на {num(base['Место'].nunique())} местах. По каждому из {num(len(b))} объектов, "
+                "найденных источниками, принято решение, включать ли его в базу. В этой книге только сводные числа, "
+                "сами объекты лежат в файле «Итоговая база, 9 видов.xlsx» и в книгах «По видам».")
+
+    s.heading("1. Объекты базы по видам и городам")
+    c1 = pd.crosstab(base["Видобъекта"], base["Город"]).reindex(index=KINDS, columns=CITIES, fill_value=0)
     places = base.groupby("Город")["Место"].nunique().reindex(CITIES)
-    t1.loc["Мест (магазин в нескольких видах один раз)"] = list(places) + [base["Место"].nunique()]
-    t1 = t1.reset_index().rename(columns={"index": "Вид", "Видобъекта": "Вид"})
+    rows = [[k, *map(int, c1.loc[k]), RowSum(1, 3)] for k in KINDS]
+    rows += [["Всего объектов", *[Sum(tuple(range(n9)))] * 4], ["Мест", *map(int, places), RowSum(1, 3)]]
+    s.table(["Вид", *CITIES, "Всего"], rows, "tiiii", total=(n9,))
+    s.note("Место: точка, где стоит объект. Магазин, который входит в несколько видов (продукты, алкоголь, табак), "
+           "занимает одно место.")
+
+    s.heading("2. Объекты Архангельска по территориальным округам")
     ark = base[base["Город"].eq("Архангельск")]
-    t2 = pd.crosstab(ark["Видобъекта"], ark["Район"]).reindex(index=KINDS, fill_value=0)
-    t2["Всего"] = t2.sum(axis=1)
-    t2.loc["Всего"] = t2.sum()
-    t2 = t2.reset_index().rename(columns={"index": "Вид", "Видобъекта": "Вид"})
-    t3 = (base.groupby(["Видобъекта", "Тип_основной", "Город"]).size().unstack("Город", fill_value=0)
-          .reindex(columns=CITIES, fill_value=0))
-    t3["Всего"] = t3.sum(axis=1)
-    t3 = t3.reset_index()
-    t3["k"] = t3["Видобъекта"].map({k: i for i, k in enumerate(KINDS)})
-    t3 = t3.sort_values(["k", "Всего"], ascending=[True, False]).drop(columns="k").rename(
-        columns={"Видобъекта": "Вид", "Тип_основной": "Тип"})
+    c2 = pd.crosstab(ark["Видобъекта"], ark["Район"]).reindex(index=KINDS, fill_value=0)
+    nd = c2.shape[1]
+    rows = [[k, *map(int, c2.loc[k]), RowSum(1, nd)] for k in KINDS]
+    rows.append(["Всего", *[Sum(tuple(range(n9)))] * (nd + 1)])
+    s.table(["Вид", *c2.columns, "Всего"], rows, "t" + "z" * (nd + 1), total=(n9,))
+    s.note("Округ определён по точке объекта и границам территориальных округов в OpenStreetMap. В Северодвинске и "
+           "Новодвинске территориальных округов нет.")
+
+    s.page_break()
+    s.heading("3. Основные типы объектов")
+    rows, sub, ind = [], [], []
+    for k in KINDS:
+        t = (base[base["Видобъекта"].eq(k)].groupby(["Тип_основной", "Город"]).size().unstack("Город", fill_value=0)
+             .reindex(columns=CITIES, fill_value=0))
+        t = t.assign(_n=t.sum(axis=1)).sort_values("_n", ascending=False, kind="stable").drop(columns="_n")
+        sub.append(len(rows))
+        rows.append([k, *[Sum(tuple(range(len(rows) + 1, len(rows) + 1 + len(t))))] * 3, RowSum(1, 3)])
+        for tp, v in t.iterrows():
+            ind.append(len(rows))
+            rows.append([tp, *map(int, v), RowSum(1, 3)])
+    s.table(["Вид и основной тип", *CITIES, "Всего"], rows, "tzzzi", sub=tuple(sub), indent=tuple(ind))
+    s.note("У каждого объекта один основной тип: по названию и описанию 2ГИС или из выгрузки.")
+
+    s.heading("4. В каких источниках найдены объекты базы, %")
     rows = []
-    for kind in KINDS:
-        g = base[base["Видобъекта"].eq(kind)]
-        r = {"Вид": kind, "Объектов в базе": len(g)}
-        for c, label in SRC.items():
+    for k in KINDS:
+        g = base[base["Видобъекта"].eq(k)]
+        shares = []
+        for c in SRC:
             col = pd.to_numeric(g[c], errors="coerce")
-            r[f"{label}, %"] = round(100 * col.mean(), 1) if col.notna().any() else None
-        r["Источников в среднем"] = round(float(g["Источников"].mean()), 1)
-        rows.append(r)
-    t4 = pd.DataFrame(rows)
+            shares.append(round(100 * col.mean(), 1) if col.notna().any() else None)
+        rows.append([k, len(g), *shares, round(float(g["Источников"].mean()), 1)])
+    s.table(["Вид", "Объектов в базе", *SRC.values(), "Источников в среднем"], rows, "ti" + "p" * 8)
+    s.note("Доля объектов вида, найденных в источнике. Пустая клетка: для этого вида источник не проверялся. "
+           "Промышленность и остановки взяты из OpenStreetMap, поэтому у них OSM 100%.")
+
+    s.page_break()
+    s.heading("5. Почему объекты не вошли в базу")
     out = b[b["Вбазу"].ne(1)].assign(Причина=lambda x: x["Почемуневбазе"].map(reason))
-    t5 = pd.crosstab(out["Причина"], out["Видобъекта"]).reindex(columns=[k for k in KINDS if k in set(out["Видобъекта"])],
-                                                               fill_value=0)
-    t5["Всего"] = t5.sum(axis=1)
-    t5 = t5.sort_values("Всего", ascending=False)
-    t5.loc["Всего не вошло"] = t5.sum()
-    t5 = t5.reset_index()
-    sc = pd.read_excel(SCORE, sheet_name="Виды, место вида")
+    kinds = [k for k in KINDS if k in set(out["Видобъекта"])]
+    c5 = pd.crosstab(out["Причина"], out["Видобъекта"]).reindex(columns=kinds, fill_value=0)
+    c5 = c5.assign(_n=c5.sum(axis=1)).sort_values("_n", ascending=False, kind="stable").drop(columns="_n")
+    rows = [[r, *map(int, c5.loc[r]), RowSum(1, len(kinds))] for r in c5.index]
+    rows.append(["Всего не вошло", *[Sum(tuple(range(len(c5))))] * (len(kinds) + 1)])
+    s.table(["Причина", *[SHORT[k] for k in kinds], "Всего"], rows, "t" + "z" * (len(kinds) + 1), total=(len(c5),))
+    s.note("Этап 8: заключительная проверка после контрольной выборки, исключение неподтверждённого (пункт 3.5.8 "
+           "отчёта). Прочерк: таких объектов нет.")
+
+    s.heading("6. Точность и полнота базы")
+    sc = pd.read_excel(SCORE, sheet_name="Виды, место вида").set_index("Вид")
+    whole = pd.read_excel(SCORE, sheet_name="Вся база, место вида").set_index("Слой")
     rec = pd.read_csv(SCORE.with_name("261129 полнота итоговой базы.csv"), sep=";", encoding="utf-8-sig").set_index("Вид")
-    t6 = pd.DataFrame({
-        "Вид": sc["Вид"],
-        "Доля настоящих в базе до этапа 8, %": (100 * sc["PPV"]).round(1),
-        "95% ДИ, %": [f"{100 * lo:.1f}–{100 * hi:.1f}".replace(".", ",") for lo, hi in zip(sc["PPV ДИ от"], sc["PPV ДИ до"], strict=True)],
-        "Полнота до этапа 8, %": (100 * sc["Полнота относительно кандидатов"]).round(1),
-        "Полнота итоговой базы, %": sc["Вид"].map(rec["Полнота итоговой базы, %"]),
-        "95% ДИ полноты итоговой базы, %": [f"{rec.at[k, 'ДИ от, %']:.1f}–{rec.at[k, 'ДИ до, %']:.1f}".replace(".", ",")
-                                            for k in sc["Вид"]]})
-    whole = "Семь видов вместе"
-    t6 = pd.concat([t6, pd.DataFrame([
-        {"Вид": "Вся база (семь видов)", "Доля настоящих в базе до этапа 8, %": 92.4, "95% ДИ, %": "88,2–96,5",
-         "Полнота до этапа 8, %": 77.0, "Полнота итоговой базы, %": rec.at[whole, "Полнота итоговой базы, %"],
-         "95% ДИ полноты итоговой базы, %": f"{rec.at[whole, 'ДИ от, %']:.1f}–{rec.at[whole, 'ДИ до, %']:.1f}".replace(".", ",")},
-        {"Вид": "Остановки: есть в OSM из остановок обхода 2022 г. (три округа Архангельска), %",
-         "Полнота до этапа 8, %": None, "Полнота итоговой базы, %": 97.6}])], ignore_index=True)
-    notes = pd.DataFrame([
-        ("Итоговая база", f"{len(base):,} объектов девяти видов в Архангельске, Северодвинске и Новодвинске, 29.11.2026".replace(",", " ")),
-        ("Виды и города", "число объектов базы по видам и городам; «Мест» считает магазин в нескольких видах один раз"),
-        ("Округа Архангельска", "объекты Архангельска по территориальным округам (по точке объекта)"),
-        ("Типы", "основной тип объекта внутри вида"),
-        ("Источники", "доля объектов вида, найденных в каждом источнике, среди объектов, по которым источник проверялся; "
-                      "пусто: для вида источник не проверялся"),
-        ("Исключено", "почему объекты, найденные источниками, не вошли в базу"),
-        ("Точность", "контрольная выборка: доля настоящих объектов в базе до этапа 8 (независимая оценка), полнота "
-                     "относительно кандидатов до этапа 8 и в итоговой базе; остановки против обхода 2022 г. Подробно: "
-                     "261129_Оценка_точности_базы.xlsx"),
-    ], columns=["Лист", "Что на нём"])
-    with pd.ExcelWriter(OUT, engine="openpyxl") as xw:
-        for name, t, w in (("Содержание", notes, {1: 24, 2: 100}), ("Виды и города", t1, {1: 44}),
-                           ("Округа Архангельска", t2, {1: 36}), ("Типы", t3, {1: 34, 2: 56}),
-                           ("Источники", t4, {1: 36}), ("Исключено", t5, {1: 46}), ("Точность", t6, {1: 52, 2: 20, 3: 14, 4: 16, 5: 16, 6: 20})):
-            t.to_excel(xw, sheet_name=name, index=False)
-            style(xw.sheets[name], w)
+    seven = [k for k in KINDS if k in sc.index]
+
+    def pc(x: float) -> float:
+        return round(100 * x, 1)
+
+    rows = [[k, pc(sc.at[k, "PPV"]), pc(sc.at[k, "PPV ДИ от"]), pc(sc.at[k, "PPV ДИ до"]),
+             pc(sc.at[k, "Полнота относительно кандидатов"]), pc(sc.at[k, "Полнота ДИ от"]), pc(sc.at[k, "Полнота ДИ до"]),
+             rec.at[k, "Полнота итоговой базы, %"], rec.at[k, "ДИ от, %"], rec.at[k, "ДИ до, %"]] for k in seven]
+    win, wout = whole.loc["в базе"], whole.loc["не в базе"]
+    true_in, true_out = win["Объектов"] * win["Доля (взвешенная)"], wout["Объектов"] * wout["Доля (взвешенная)"]
+    w = "Семь видов вместе"
+    rows.append([w, pc(win["Доля (взвешенная)"]), pc(win["ДИ от"]), pc(win["ДИ до"]), pc(true_in / (true_in + true_out)),
+                 None, None, rec.at[w, "Полнота итоговой базы, %"], rec.at[w, "ДИ от, %"], rec.at[w, "ДИ до, %"]])
+    s.table(["Вид", "Доля настоящих, %", "ДИ от", "ДИ до", "Полнота, %", "ДИ от", "ДИ до", "Полнота, %", "ДИ от", "ДИ до"],
+            rows, "t" + "p" * 9, total=(len(seven),), group=[("База до этапа 8", 1, 6), ("Итоговая база", 7, 9)])
+    s.note("Контрольная выборка из 315 объектов семи видов проверена вслепую (пункт 3.5.7 отчёта). Доля настоящих "
+           "показывает, у скольких объектов базы по адресу есть объект этого вида, пусть под другой вывеской; это "
+           "независимая оценка базы до этапа 8. Полнота показывает долю настоящих объектов выгрузки, попавших в базу. "
+           "Пропуски самой выгрузки она не учитывает, а для итоговой базы скорее завышена. «ДИ от» и «ДИ до» "
+           "обозначают границы 95% доверительного интервала. Из 125 остановок обхода 2022 г. в трёх округах "
+           "Архангельска 122 (97,6%) есть в OSM. Подробно в книге «Оценка точности базы.xlsx».")
+    s.save(OUT)
     print("wrote", OUT)
-    print(t1.to_string(index=False))
     return 0
 
 

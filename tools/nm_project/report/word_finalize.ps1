@@ -1,9 +1,10 @@
-# Обновляет оглавление и поля в собранном отчёте, сохраняет docx, считает страницы и таблицы, пишет PDF.
+﻿# Обновляет оглавление и поля в собранном отчёте, сохраняет docx, считает страницы и таблицы, пишет PDF.
 #   powershell -File scripts/report/word_finalize.ps1 -Docx "<путь к docx>"
 param([Parameter(Mandatory = $true)][string]$Docx)
 $pdf = [System.IO.Path]::ChangeExtension($Docx, ".pdf")
 $w = New-Object -ComObject Word.Application
 $w.Visible = $false
+$w.DisplayAlerts = 0  # no dialogs: a hidden Word must never wait for an answer
 try {
     $d = $w.Documents.Open($Docx, $false, $false)
     foreach ($t in $d.TablesOfContents) { $t.Update() }

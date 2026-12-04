@@ -63,10 +63,12 @@ VARS = [
                    "общепит, алкоголь, табак (из выгрузки «Инфраструктуры РФ»), промышленные предприятия, остановки "
                    "общественного транспорта (из OSM)"),
     ("Тип_основной", "Один наиболее вероятный тип объекта внутри вида"),
+    ("Деятельность", "Промышленность: основная деятельность предприятия по проверке открытых данных, 29.11.2026"),
     ("Тип_как", "Как выбран тип: по названию и описанию 2ГИС или из выгрузки (единственный тип, по умолчанию)"),
     ("Типы", "Все типы программы выгрузки у записей объекта через «; » (тип задавался поисковым словом)"),
     ("Название", "Название записи 2ГИС, если она есть, иначе записи OSM; 2ГИС пишет «Вывеска, описание»"),
-    ("Другиеназвания", "Названия остальных записей объекта через «; »"),
+    ("Другиеназвания", "Названия остальных записей объекта через «; »; у промышленного предприятия нынешнее "
+                       "название по проверке, если оно другое"),
     ("OSM", "1: объект найден в OpenStreetMap (запись выгрузки); 0: нет"),
     ("GIS", "1: объект найден в справочнике 2ГИС (запись выгрузки); 0: нет"),
     ("yandex", "1: наш запрос к Яндекс Картам по названию рядом с точкой нашёл действующую карточку того же объекта "
@@ -107,6 +109,36 @@ VARS = [
 ]
 EXTRA = ROOT / "data/osm_industry_stops/261129_промышленность_остановки_итог.csv"
 ORDER = [v for v, _ in VARS]
+# The two OSM kinds were checked in more detail than the base keeps; their books by kind carry it: industry
+# shows what each candidate does and on what open data the decision rests, both kinds get the check summary.
+DETAIL = {"Промышленные предприятия": ["Другиеназвания", "Деятельность", "Проверкапооткрытымданным"]}
+# the 2022 street survey (three okrugs of Arkhangelsk) against OSM 2026: scripts/osm_layers/check_industry_stops.py
+SURVEY_2022 = {"Промышленные предприятия": (5, 5, "есть среди кандидатов OSM в 500 м"),
+               "Остановки общественного транспорта": (125, 122, "есть в OSM 2026 в 60 м")}
+
+
+def check_summary(kind: str, x: pd.DataFrame) -> pd.DataFrame:
+    """How the OSM kind was checked: candidates, in the base, found by Yandex and Overture, the 2022 survey."""
+    k = x[x["Видобъекта"].eq(kind)]
+    inb = k["Вбазу"].eq(1)
+
+    def n(s: pd.Series) -> int:  # how many 1 in a 0/1 column with blanks
+        return int(pd.to_numeric(s, errors="coerce").fillna(0).sum())
+
+    if kind == "Промышленные предприятия":
+        rows = [("Кандидатов в OSM (производство и энергетика), проверены по открытым данным", len(k)),
+                ("  в базе (работают сейчас)", int(inb.sum())),
+                ("  из них найдено в Яндекс Картах", n(k.loc[inb, "yandex"])),
+                ("  из них найдено в Overture", n(k.loc[inb, "overture"]))]
+    else:
+        rows = [("Точек в OSM после объединения по названию", len(k)),
+                ("  из них точек без названия у остановки с названием (повторы, не в базе)", int((~inb).sum())),
+                ("  в базе", int(inb.sum())),
+                ("  с названием (запрошены в Яндекс Картах)", int(k.loc[inb, "yandex"].notna().sum())),
+                ("  найдены в Яндекс Картах", n(k.loc[inb, "yandex"]))]
+    total, found, how = SURVEY_2022[kind]
+    rows += [("Обход 2022 г. (три округа Архангельска): объектов этого вида", total), (f"  {how}", found)]
+    return pd.DataFrame(rows, columns=["Показатель", "Число"])
 # What goes into the delivered file: the minimal set the project lead asked for (22.11.2026: «с минимально
 # необходимым количеством переменных»). The working columns (raw export address, how and how far the address
 # was found, all contractor types, other record names, evidence of the kind, parts and links) stay in the
@@ -197,6 +229,7 @@ def main(argv=None) -> int:
     b["Место"] = ""
     b.loc[inb, "Место"] = places(b[inb])
     # industry and public transport stops from OSM (scripts/osm_layers/), same variables
+    x = pd.DataFrame()
     if EXTRA.exists():
         x = pd.read_csv(EXTRA, sep=";", encoding="utf-8-sig", dtype={"Адрес_выгрузки": str}).rename(
             columns={"Правка OSM": "ПравкаOSM", "Проверка по открытым данным": "Проверкапооткрытымданным"})
@@ -229,6 +262,8 @@ def main(argv=None) -> int:
     # how each address was got, for the report numbers (scripts/cleaning/report_numbers.py); not in the final file
     side = ROOT / "data/cleaned/261129 сверки итоговой базы/261129_адрес_источник.csv"
     b[["ID", "Видобъекта", "Вбазу", "Адрес_источник", "Записей"]].to_csv(side, sep=";", index=False, encoding="utf-8-sig")
+    detail = {kind: b.loc[b["Видобъекта"].eq(kind), ["ID", *cols]].set_index("ID").fillna("").astype(str)
+              for kind, cols in DETAIL.items() if set(cols) <= set(b.columns)}
     b = b[[c for c in FINAL if c in b.columns]]
     for c in b.columns:
         if b[c].dtype == object:
@@ -257,18 +292,29 @@ def main(argv=None) -> int:
         b.to_excel(xw, sheet_name="Все объекты", index=False)
         summary.to_excel(xw, sheet_name="Сводка")
         variables.to_excel(xw, sheet_name="Переменные", index=False)
-    # one workbook per kind, from the same final table: the base, every object of the kind, the variables
+    # one workbook per kind, from the same final table: the base, every object of the kind, the variables;
+    # the two OSM kinds also keep the detail of their check (DETAIL) and its summary
     books = out / "По видам"
     books.mkdir(exist_ok=True)
     stamp = a.stem.split("_")[0]
+    var_all = pd.DataFrame(VARS, columns=["Переменная", "Что значит"])
     for kind, g in b.groupby("Видобъекта", sort=True):
         g = g.sort_values(["Город", "Адрес"])
         # a source never checked for this kind is an empty column here: leave it out of the kind's book
         g = g[[c for c in g.columns if c not in SOURCES or g[c].notna().any()]]
+        if kind in detail:
+            g = g.join(detail[kind], on="ID")
+            cols = [c for c in g.columns if c not in DETAIL[kind]]
+            for c, after in (("Деятельность", "Тип_основной"), ("Другиеназвания", "Название"),
+                             ("Проверкапооткрытымданным", "Почемуневбазе")):
+                cols.insert(cols.index(after) + 1, c)
+            g = g[cols].fillna({c: "" for c in DETAIL[kind]})
         with pd.ExcelWriter(books / f"{stamp} {kind}.xlsx", engine="openpyxl") as xw:
             g[g["Вбазу"].eq(1)].drop(columns=["Вбазу", "Почемуневбазе"]).to_excel(xw, sheet_name="База", index=False)
             g.to_excel(xw, sheet_name="Все объекты", index=False)
-            variables[variables["Переменная"].isin(g.columns)].to_excel(xw, sheet_name="Переменные", index=False)
+            if kind in SURVEY_2022 and len(x):
+                check_summary(kind, x).to_excel(xw, sheet_name="Сводка проверки", index=False)
+            var_all[var_all["Переменная"].isin(g.columns)].to_excel(xw, sheet_name="Переменные", index=False)
     print(f"{len(b)} объектов, в базе {len(base)}, мест {n_places}")
     print(summary.to_string())
     print("пустой адрес в базе:", int(base["Адрес"].eq("").sum()))

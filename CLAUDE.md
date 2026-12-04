@@ -123,6 +123,9 @@ the matching rules found by checking against the supervisor's manual review).
   `kind_rules.tsv` matches the whole name with the 2GIS description; verdict `включить` in
   `manual_decisions.tsv` brings an object into the base (the supervisor's manual review of medicine);
   the entry point for people is `docs/final_base_2026-11-29.md`.
+  Since 2026-12-04 the base itself is unchanged; the delivery changed (report wording without names, books
+  by kind carry the OSM check, summary and quality books on one sheet with Excel formulas recalculated by
+  `tools/nm_project/excel_finalize.ps1`): section «Что изменилось после 29.11.2026» of that file.
 - Windows without WSL: Docker Desktop, image `ghcr.io/prefix-dev/pixi:latest`, pixi
   env in volume `infra_pixi` mounted at `/work/.pixi`:
   `docker run --rm -v "<repo>:/work" -v infra_pixi:/work/.pixi -w /work ghcr.io/prefix-dev/pixi:latest bash -c "pixi run snakemake --cores 8 --configfile config/finalest_nm.yaml -- all"`;

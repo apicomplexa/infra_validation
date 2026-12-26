@@ -3,7 +3,7 @@
 
 Чёрно-белое оформление как у таблиц в статье: линия над шапкой, тонкая под шапкой и над итогом,
 линия в конце таблицы, без сетки и заливки. Итоги считаются формулами Excel. Лист печатается на A4
-альбомом в ширину страницы. Используют `build_summary_book.py` и `build_quality_book.py`.
+альбомом в ширину страницы. Использует `build_summary_book.py`.
 """
 from __future__ import annotations
 
@@ -171,7 +171,7 @@ class OneSheet:
         for j, name in enumerate(header):
             c = ws.cell(row=self.r, column=j + 1, value=name)
             c.font = self._font(bold=True, size=HEAD)
-            c.alignment = Alignment(horizontal="left" if fmt[j] == "t" else "center", vertical="bottom", wrap_text=True)
+            c.alignment = Alignment(horizontal="left" if fmt[j] == "t" else "right", vertical="bottom", wrap_text=True)  # как числа под шапкой
             c.border = Border(top=None if group else THICK, bottom=THIN)
             h = max(h, n_lines(name, self.widths[j], bold=True))  # as if 10 pt: Excel wraps bold 9 pt early
         ws.row_dimensions[self.r].height = LINE * (HEAD / 10) * h + 4

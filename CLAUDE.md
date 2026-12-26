@@ -73,8 +73,8 @@ is exported for documentation, never deployed).
 
 ## Four more categories: medicine, grocery, education, sport (`finalest_nm`)
 
-Added by N. Mitkin's sessions on 2026-11-24 for the same final delivery of
-Muslim (12 workbooks: 3 cities × 4 classes). Read before touching them:
+Added by N. Mitkin's sessions on 2026-11-24 for the same final export of
+«Инфраструктура РФ» (12 workbooks: 3 cities × 4 classes). Read before touching them:
 `docs/changes/2026-11-24-nm-categories.md` (blocks, register flag, unified base)
 and `docs/changes/2026-11-24-nm-yandex-all.md` (Yandex query for every object and
 the matching rules found by checking against the supervisor's manual review).
@@ -122,10 +122,8 @@ the matching rules found by checking against the supervisor's manual review).
   Second revision the same evening (`docs/changes/2026-11-29-final-review.md`): a `full:` pattern in
   `kind_rules.tsv` matches the whole name with the 2GIS description; verdict `включить` in
   `manual_decisions.tsv` brings an object into the base (the supervisor's manual review of medicine);
-  the entry point for people is `docs/final_base_2026-11-29.md`.
-  Since 2026-12-04 the base itself is unchanged; the delivery changed (report wording without names, books
-  by kind carry the OSM check, summary and quality books on one sheet with Excel formulas recalculated by
-  `tools/nm_project/excel_finalize.ps1`): section «Что изменилось после 29.11.2026» of that file.
+  the entry point for people is `docs/final_base.md`. The base has not changed since 2026-11-29; the field
+  check and the indicators sheet came in December (`docs/changes/2026-12-26-field-check.md`).
 - Windows without WSL: Docker Desktop, image `ghcr.io/prefix-dev/pixi:latest`, pixi
   env in volume `infra_pixi` mounted at `/work/.pixi`:
   `docker run --rm -v "<repo>:/work" -v infra_pixi:/work/.pixi -w /work ghcr.io/prefix-dev/pixi:latest bash -c "pixi run snakemake --cores 8 --configfile config/finalest_nm.yaml -- all"`;
